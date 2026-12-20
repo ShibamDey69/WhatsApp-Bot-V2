@@ -20,7 +20,9 @@ const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 const userPart = (jid) => String(jid).split(/[:@]/)[0];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (s, text) => sock.sendMessage(s.chat, { text }).catch(() => {});
-const label = (t) => `${t.title} (${fmt(t.sec)})`;
+const label = (t) => (t.sec ? `${t.title} (${fmt(t.sec)})` : t.title);
+const reason = (t) =>
+  t.long ? `Skipped (too long): ${t.title}` : `Couldn't download: ${t.title}`;
 
 const failAll = (error) => {
   for (const p of pending.values()) p.reject(error);
@@ -66,7 +68,7 @@ const rpc = (type, payload, signal) =>
 const notify = (s, t) => {
   if (t.told) return;
   t.told = true;
-  say(s, `Couldn't download: ${t.title}`);
+  say(s, reason(t));
 };
 
 async function load(socket) {
@@ -79,23 +81,45 @@ async function load(socket) {
   calls = voip.createCallManager(sock);
 }
 
+const track = (v) => ({
+  n: ++counter,
+  id: v.videoId,
+  url: `https://youtu.be/${v.videoId}`,
+  title: v.title,
+  sec: v.seconds,
+  ac: new AbortController(),
+});
+
 async function find(query) {
-  const id = query.match(/(?:v=|youtu\.be\/|shorts\/)([\w-]{11})/)?.[1];
-  const ok = (v) => v?.seconds > 0 && v.seconds <= config.maxTrackSec;
-  const video = id
-    ? await rpc("search", { arg: { videoId: id } })
-    : (await rpc("search", { arg: query })).find(ok);
-  if (!ok(video)) return null;
-  return {
-    n: ++counter,
-    url: `https://youtu.be/${video.videoId}`,
-    title: video.title,
-    sec: video.seconds,
-    ac: new AbortController(),
-  };
+  const fits = (sec) => sec > 0 && sec <= config.maxTrackSec;
+  const videoId = query.match(/(?:v=|youtu\.be\/|shorts\/)([\w-]{11})/)?.[1];
+  const listId = query.match(/[?&]list=([\w-]+)/)?.[1];
+
+  if (listId && !videoId) {
+    const pl = await rpc("playlist", { listId });
+    const videos = pl.videos.filter(
+      (v) => v.videoId && (!v.seconds || fits(v.seconds)),
+    );
+    return { list: videos.map(track), name: pl.title };
+  }
+
+  const video = videoId
+    ? await rpc("search", { arg: { videoId } })
+    : (await rpc("search", { arg: query })).find((v) => fits(v.seconds));
+  return { list: video && fits(video.seconds) ? [track(video)] : [] };
 }
 
 const download = async (t) => {
+  if (!t.sec) {
+    try {
+      const v = await rpc("search", { arg: { videoId: t.id } }, t.ac.signal);
+      t.sec = v?.seconds ?? 0;
+    } catch {
+      return null;
+    }
+    if (t.sec > config.maxTrackSec) t.long = true;
+    if (!t.sec || t.long) return null;
+  }
   for (let i = 1; i <= 3 && !t.ac.signal.aborted; i++) {
     try {
       return await rpc(
@@ -261,31 +285,61 @@ export async function play(socket, chat, query, by) {
     );
   }
 
-  let t;
+  let found;
   try {
-    t = await find(query);
+    found = await find(query);
   } catch (error) {
     logger.error({ err: error }, "search failed");
     return fail("Search failed.");
   }
-  if (!t) return fail(`No result under ${fmt(config.maxTrackSec)} minutes.`);
+  const { list, name } = found;
+  if (!list.length)
+    return fail(
+      name
+        ? "That playlist is empty, private or has no usable tracks."
+        : `No result under ${fmt(config.maxTrackSec)} minutes.`,
+    );
 
-  t.by = by;
-  s.queue.push(t);
+  const added = list.slice(0, Math.max(0, config.maxQueue - s.queue.length));
+  const cut = list.length - added.length;
+  for (const t of added) {
+    t.by = by;
+    s.queue.push(t);
+  }
+  const start = s.queue.length - added.length + 1;
 
   if (fresh) {
-    t.file = download(t);
-    if (!(await t.file)) {
-      s.queue.splice(s.queue.indexOf(t), 1);
+    let first = null;
+    while (s.queue.length && !first) {
+      const t = s.queue[0];
+      t.file ??= download(t);
+      if (await t.file) {
+        first = t;
+        break;
+      }
+      s.queue.shift();
       drop(t);
-      return fail(`Couldn't download: ${t.title}`);
+      if (!s.queue.length) return fail(reason(t));
+      notify(s, t);
     }
+    if (!first) return fail(reason(added[0]));
     open(s);
-    return `Calling this ${isJidGroup(chat) ? "group" : "chat"}. Join the call to listen.\n${label(t)}`;
+    const more = s.queue.length - 1;
+    return [
+      `Calling this ${isJidGroup(chat) ? "group" : "chat"}. Join the call to listen.`,
+      label(first),
+      name && more > 0 ? `+${more} more from *${name}*` : null,
+      cut > 0 ? `(${cut} not added, queue limit)` : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
   }
+
   if (s.ready && !s.cur) next(s, null);
   else prefetch(s);
-  return `➕ #${s.queue.length} ${label(t)}`;
+
+  if (!name) return `➕ #${s.queue.length} ${label(added[0])}`;
+  return `➕ ${added.length} tracks from *${name}* (#${start}–#${s.queue.length})${cut > 0 ? `, ${cut} not added (queue limit)` : ""}`;
 }
 
 export function skip(chat) {
