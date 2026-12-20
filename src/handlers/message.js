@@ -4,6 +4,21 @@ import { phoneOf, userId } from "../core/access.js";
 import { logMessage } from "../core/message-log.js";
 import { parseMessage } from "../core/message.js";
 import { cacheViewOnce } from "../core/view-once.js";
+import { WorkerPool } from "../core/worker-pool.js";
+
+const pool = new WorkerPool();
+
+const plain = (commands) => {
+  const seen = new Map();
+  return [...commands].map(([name, c]) => {
+    if (!seen.has(c))
+      seen.set(
+        c,
+        Object.fromEntries(Object.entries(c).filter(([, v]) => typeof v !== "function")),
+      );
+    return [name, seen.get(c)];
+  });
+};
 
 export function createMessageHandler({ commands, db }) {
   const { users, allow, ban } = db.data;
@@ -13,10 +28,9 @@ export function createMessageHandler({ commands, db }) {
     await logMessage(parsed, getGroup);
 
     const { chat, sender, fromMe, kind, text } = parsed;
-    if (!live || kind === "system" || ban[chat]) return;
+    if (!live || kind === "system") return;
 
-    // View-once media is only cached in chats that were granted access.
-    if (allow[chat]) cacheViewOnce(sock, message).catch(() => {});
+    if (allow[chat] && !ban[chat]) cacheViewOnce(sock, message).catch(() => {});
     if (!text?.startsWith(config.prefix)) return;
 
     const [name, ...args] = text
@@ -26,7 +40,6 @@ export function createMessageHandler({ commands, db }) {
     const command = commands.get(name.toLowerCase());
     if (!command) return;
 
-    // Default deny: only owners, allowed chats or allowed users get through. Bans win.
     const preId = fromMe ? jidNormalizedUser(sock.user.id) : sender;
     const id = await userId(
       sock,
@@ -36,7 +49,7 @@ export function createMessageHandler({ commands, db }) {
     );
     const owner =
       fromMe || config.owners.has(parsed.number ?? (await phoneOf(sock, id)));
-    if (!owner && (ban[id] || !(allow[chat] || allow[id]))) return;
+    if (!owner && (ban[chat] || ban[id] || !(allow[chat] || allow[id]))) return;
     if (command.owner && !owner) return;
 
     const user = (users[id] ??= { uses: 0, lastUsed: 0 });
@@ -48,19 +61,37 @@ export function createMessageHandler({ commands, db }) {
     const reply = (body) =>
       sock.sendMessage(chat, { text: body }, { quoted: message });
     if (!command.quiet) await reply("Please wait a meowment...");
+    
+    if (command.thread === false)
+      return command.run({
+        sock,
+        db,
+        parsed,
+        message,
+        args,
+        chat,
+        sender,
+        owner,
+        user,
+        commands,
+        reply,
+      });
 
-    await command.run({
+    await pool.run({
+      file: command.file,
+      name: command.name,
       sock,
-      message,
+      db,
       parsed,
+      message,
       args,
       chat,
       sender,
-      user,
       owner,
-      db,
-      commands,
-      reply,
+      commands: plain(commands),
+      userId: id,
+      sockUser: sock.user,
+      data: db.data,
     });
   };
 }

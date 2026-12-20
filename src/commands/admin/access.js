@@ -18,6 +18,7 @@ const make = (name, aliases, description, done, change) => ({
   description: `Owner only: ${description}`,
   owner: true,
   quiet: true,
+  thread: false,
   cooldown: 0,
   run: async ({ sock, parsed, args, chat, db, reply }) => {
     const id = await target(sock, { ...parsed, args, chat });
@@ -40,6 +41,7 @@ export default [
     delete d.allow[id];
   }),
   make("unban", [], "remove a ban (does not permit)", "Unbanned", (d, id) => {
+    d.allow[id] = 1;
     delete d.ban[id];
   }),
   {
@@ -47,6 +49,7 @@ export default [
     description: "Owner only: list permitted and banned ids",
     owner: true,
     quiet: true,
+    thread: false,
     cooldown: 0,
     run: ({ db, reply }) => {
       const show = (map) => Object.keys(map).map((id) => id.replace(/@(lid|s\.whatsapp\.net)$/, "")).join("\n") || "none";

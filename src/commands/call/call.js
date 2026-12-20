@@ -10,6 +10,7 @@ export default [
     aliases: ["p"],
     description: "Play a song in a call (rings the group). Adds to the queue if one is running",
     cooldown: 3,
+    thread:false,
     run: async ({ sock, args, chat, parsed, reply }) =>
       reply(
         args.length
@@ -22,6 +23,7 @@ export default [
     name: "skip",
     aliases: ["next"],
     description: "Skip the current song",
+    thread:false,
     run: ({ chat, reply }) => reply(skip(chat)),
   },
   {
@@ -29,6 +31,7 @@ export default [
     name: "queue",
     aliases: ["q", "np"],
     description: "Show what's playing and the queue",
+    thread:false,
     run: ({ chat, reply }) => reply(queue(chat)),
   },
   {
@@ -36,6 +39,7 @@ export default [
     name: "stop",
     aliases: ["leave"],
     description: "Stop the music and leave the call",
+    thread:false,
     run: async ({ chat, reply }) => {
       const msg = stop(chat);
       if (msg) await reply(msg);

@@ -15,14 +15,14 @@ export async function loadCommands() {
     for (const file of await readdir(path)) {
       if (!file.endsWith(".js")) continue;
 
-      const { default: exported } = await import(
-        pathToFileURL(join(path, file)).href
-      );
+      const url = pathToFileURL(join(path, file)).href;
+      const { default: exported } = await import(url);
 
       for (const command of [].concat(exported)) {
         if (!command?.name || commands.has(command.name))
           throw new Error(`Invalid or duplicate command: ${command?.name}`);
 
+        command.file = url;
         commands.set(command.name, command);
 
         for (const alias of command.aliases ?? []) {
