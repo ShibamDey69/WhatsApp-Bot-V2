@@ -1,49 +1,91 @@
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { isJidGroup } from "baileys";
 import ffmpeg from "ffmpeg-static";
-import yts from "yt-search";
 import config from "../config.js";
 import logger from "./logger.js";
-import { yt } from "./yt.js";
 
-// One session (call + queue) per chat, at most MAX_CALLS at the same time.
-// session = { chat, call, player, queue, cur, timer, ready, opening }
-// track   = { n, url, title, sec, by, ac, file, timer }
 const sessions = new Map();
 const live = (s) => sessions.get(s.chat) === s;
-let voip,
-  calls,
-  sock,
-  counter = 0;
+let voip, calls, sock, worker;
+let counter = 0;
+let requestId = 0;
+const pending = new Map();
 
 const DIR = join(tmpdir(), "wa-bot-music");
-const FULL = `All ${config.maxCalls} call slots are in use right now. Try again when one ends.`;
 const NONE = "Nothing is playing here.";
 const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 const userPart = (jid) => String(jid).split(/[:@]/)[0];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (s, text) => sock.sendMessage(s.chat, { text }).catch(() => {});
+const label = (t) => `${t.title} (${fmt(t.sec)})`;
 
-// The WASM call engine is only loaded the first time somebody asks for music.
+const failAll = (error) => {
+  for (const p of pending.values()) p.reject(error);
+  pending.clear();
+  worker = null;
+};
+
+const getWorker = () => {
+  if (worker) return worker;
+  worker = new Worker(new URL("./music-worker.js", import.meta.url));
+  worker.unref();
+  worker.on("message", ({ id, result, error }) => {
+    const p = pending.get(id);
+    if (!p) return;
+    pending.delete(id);
+    if (error) p.reject(new Error(error));
+    else p.resolve(result);
+  });
+  worker.on("error", failAll);
+  worker.on("exit", () => failAll(new Error("music worker exited")));
+  return worker;
+};
+
+const rpc = (type, payload, signal) =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error("aborted"));
+    const w = getWorker();
+    const id = ++requestId;
+    const onAbort = () => {
+      pending.delete(id);
+      w.postMessage({ type: "abort", id });
+      reject(new Error("aborted"));
+    };
+    const done = (fn) => (value) => {
+      signal?.removeEventListener("abort", onAbort);
+      fn(value);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    pending.set(id, { resolve: done(resolve), reject: done(reject) });
+    w.postMessage({ type, id, ...payload });
+  });
+
+const notify = (s, t) => {
+  if (t.told) return;
+  t.told = true;
+  say(s, `Couldn't download: ${t.title}`);
+};
+
 async function load(socket) {
   sock = socket;
   if (calls) return;
   if (ffmpeg) process.env.FFMPEG_PATH ??= ffmpeg;
   await rm(DIR, { recursive: true, force: true });
-  await import("node-datachannel"); // fail early with the real error (baileys-voip hides it)
+  await import("node-datachannel");
   voip = await import("baileys-voip");
   calls = voip.createCallManager(sock);
 }
 
 async function find(query) {
   const id = query.match(/(?:v=|youtu\.be\/|shorts\/)([\w-]{11})/)?.[1];
+  const ok = (v) => v?.seconds > 0 && v.seconds <= config.maxTrackSec;
   const video = id
-    ? await yts({ videoId: id })
-    : (await yts(query)).videos.find(
-        (v) => v.seconds > 0 && v.seconds <= config.maxTrackSec,
-      );
-  if (!video?.seconds || video.seconds > config.maxTrackSec) return null;
+    ? await rpc("search", { arg: { videoId: id } })
+    : (await rpc("search", { arg: query })).find(ok);
+  if (!ok(video)) return null;
   return {
     n: ++counter,
     url: `https://youtu.be/${video.videoId}`,
@@ -53,34 +95,41 @@ async function find(query) {
   };
 }
 
-// Audio goes to disk and ffmpeg reads it from there, so no audio sits in Node's memory.
-const download = (t) =>
-  yt
-    .download(t.url, {
-      type: "audio",
-      audioFormat: "opus",
-      outputDir: join(DIR, String(t.n)),
-      filename: "a",
-      overwrite: true,
-      embedMetadata: false,
-      embedThumbnail: false,
-      signal: t.ac.signal,
-    })
-    .then(
-      (r) => r.path,
-      () => null,
-    );
+const download = async (t) => {
+  for (let i = 1; i <= 3 && !t.ac.signal.aborted; i++) {
+    try {
+      return await rpc(
+        "download",
+        { url: t.url, outputDir: join(DIR, String(t.n)) },
+        t.ac.signal,
+      );
+    } catch (err) {
+      if (t.ac.signal.aborted) return null;
+      logger.warn({ err, try: i }, "download failed");
+      await sleep(1000 * i);
+    }
+  }
+  return null;
+};
 
-// Start fetching the next track while the current one plays.
 const prefetch = (s) => {
   const t = s.queue[0];
-  if (t) t.file ??= download(t);
+  if (!t || t.file) return;
+  t.file = download(t);
+  t.file.then((path) => {
+    if (path || t.ac.signal.aborted || !live(s)) return;
+    const i = s.queue.indexOf(t);
+    if (i < 0) return;
+    notify(s, t);
+    s.queue.splice(i, 1);
+    drop(t);
+    prefetch(s);
+  });
 };
 
 const drop = (t) => {
   clearTimeout(t.timer);
   t.ac.abort();
-  // Windows keeps the file locked while ffmpeg closes it, so retry and never throw.
   Promise.resolve(t.file)
     .then(() =>
       rm(join(DIR, String(t.n)), {
@@ -104,7 +153,6 @@ function watch(s) {
         ).filter((u) => !mine.has(u)).length
       : 1;
   const idle = !listeners || !s.cur;
-
   if (idle && !s.timer) {
     s.timer = setTimeout(
       () =>
@@ -133,12 +181,11 @@ async function next(s, from) {
   const path = await t.file;
   if (!live(s) || s.cur !== t) return;
   if (!path) {
-    await say(s, `Couldn't download: ${t.title}`);
+    notify(s, t);
     return next(s, t);
   }
 
   s.player.play(voip.createAudioResource(path));
-  // Safety net in case the player never reports that it went idle.
   t.timer = setTimeout(() => next(s, t), (t.sec + 20) * 1000);
   say(s, `▶️ *${t.title}* (${fmt(t.sec)})\nRequested by ${t.by}`);
 }
@@ -157,15 +204,15 @@ async function open(s) {
       (_, to) => to.status === CallStatus.Ended && end(s, "The call ended."),
     );
     s.call.on("error", (error) => end(s, "Call error.", error));
-    for (const event of ["participantJoin", "participantLeave", "rosterUpdate"])
-      s.call.on(event, () => watch(s));
+    for (const e of ["participantJoin", "participantLeave", "rosterUpdate"])
+      s.call.on(e, () => watch(s));
     s.player.on(
       "stateChange",
       (_, to) => to.status === AudioPlayerStatus.Idle && next(s, s.cur),
     );
     s.player.on("error", () => next(s, s.cur));
 
-    watch(s); // nobody has joined yet, so the leave timer starts now
+    watch(s);
     await entersState(s.call, CallStatus.Active, 90000);
     s.call.subscribe(s.player);
     s.ready = true;
@@ -190,17 +237,16 @@ async function end(s, text, error) {
 
 export async function play(socket, chat, query, by) {
   let s = sessions.get(chat);
-  if (!s && sessions.size >= config.maxCalls) return FULL;
+  if (!s && sessions.size >= config.maxCalls)
+    return `All ${config.maxCalls} call slots are in use right now. Try again when one ends.`;
   if (s && s.queue.length >= config.maxQueue)
     return `Queue is full (${config.maxQueue}).`;
-
-  // Claim the slot before awaiting anything, so concurrent requests can't overshoot MAX_CALLS.
   if (!s)
     sessions.set(chat, (s = { chat, queue: [], cur: null, ready: false }));
+
   const fresh = !s.opening && !s.call;
   if (fresh) s.opening = true;
 
-  // If the first request of a new call fails, give the slot back (or open for a request that queued meanwhile).
   const fail = (text) => {
     if (fresh) s.queue.length ? open(s) : live(s) && sessions.delete(chat);
     return text;
@@ -228,12 +274,18 @@ export async function play(socket, chat, query, by) {
   s.queue.push(t);
 
   if (fresh) {
+    t.file = download(t);
+    if (!(await t.file)) {
+      s.queue.splice(s.queue.indexOf(t), 1);
+      drop(t);
+      return fail(`Couldn't download: ${t.title}`);
+    }
     open(s);
-    return `Calling this ${isJidGroup(chat) ? "group" : "chat"}. Join the call to listen.\n ${t.title} (${fmt(t.sec)})`;
+    return `Calling this ${isJidGroup(chat) ? "group" : "chat"}. Join the call to listen.\n${label(t)}`;
   }
   if (s.ready && !s.cur) next(s, null);
   else prefetch(s);
-  return `➕ #${s.queue.length} ${t.title} (${fmt(t.sec)})`;
+  return `➕ #${s.queue.length} ${label(t)}`;
 }
 
 export function skip(chat) {
@@ -241,7 +293,6 @@ export function skip(chat) {
   const t = s?.cur;
   if (!t) return NONE;
   s.player?.stop();
-  // Fallback if the player doesn't emit idle after stop(); a no-op when it already advanced.
   setTimeout(() => next(s, t), 1500);
   return `⏭️ Skipped *${t.title}*`;
 }
@@ -256,9 +307,7 @@ export function stop(chat) {
 export function queue(chat) {
   const s = sessions.get(chat);
   if (!s) return NONE;
-  const lines = s.queue
-    .slice(0, 10)
-    .map((t, i) => `${i + 1}. ${t.title} (${fmt(t.sec)})`);
+  const lines = s.queue.slice(0, 10).map((t, i) => `${i + 1}. ${label(t)}`);
   if (s.queue.length > 10) lines.push(`…and ${s.queue.length - 10} more`);
   return [
     s.cur ? `▶️ *${s.cur.title}* (${fmt(s.cur.sec)})` : "Nothing playing yet.",

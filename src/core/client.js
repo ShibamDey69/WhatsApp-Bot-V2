@@ -31,7 +31,7 @@ export async function createClient({ onMessage, onStop }) {
     auth: {
       creds: state.creds,
       keys: makeCacheableSignalKeyStore(state.keys, baileysLogger),
-    },
+    }, 
     logger: baileysLogger,
     markOnlineOnConnect: false,
     syncFullHistory: false,
