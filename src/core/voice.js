@@ -90,6 +90,14 @@ const track = (v) => ({
   ac: new AbortController(),
 });
 
+
+// Fallback timer that moves on if the player never reports Idle.
+const arm = (s, t, ms) => {
+  clearTimeout(t.timer);
+  t.deadline = Date.now() + ms;
+  t.timer = setTimeout(() => next(s, t), ms);
+};
+
 async function find(query) {
   const fits = (sec) => sec > 0 && sec <= config.maxTrackSec;
   const videoId = query.match(/(?:v=|youtu\.be\/|shorts\/)([\w-]{11})/)?.[1];
@@ -194,9 +202,33 @@ function watch(s) {
 
 async function next(s, from) {
   if (!live(s) || s.cur !== from) return;
-  if (from) drop(from);
+  s.paused = false;
 
-  const t = (s.cur = s.queue.shift() ?? null);
+  // Track loop replays the same downloaded file. A manual skip always moves on.
+  const replay = Boolean(from?.played && !from.skipped && s.loop === "track");
+  let t;
+  if (replay) {
+    clearTimeout(from.timer);
+    t = from;
+  } else {
+    if (from) {
+      // Queue loop: put a fresh copy at the back. Tracks that never played
+      // (failed downloads) are not re-queued, so they cannot loop forever.
+      if (from.played && s.loop === "queue") {
+        // Keep the file and requeue the same track, so it isn't downloaded again.
+        clearTimeout(from.timer);
+        from.timer = undefined;
+        from.played = false;
+        from.skipped = false;
+        s.queue.push(from);
+      } else {
+        drop(from);
+      }
+     }
+    t = s.queue.shift() ?? null;
+  }
+
+  s.cur = t;
   watch(s);
   if (!t) return say(s, "Queue finished. Add more with !play.");
 
@@ -210,8 +242,9 @@ async function next(s, from) {
   }
 
   s.player.play(voip.createAudioResource(path));
-  t.timer = setTimeout(() => next(s, t), (t.sec + 20) * 1000);
-  say(s, `▶️ *${t.title}* (${fmt(t.sec)})\nRequested by ${t.by}`);
+  arm(s, t, (t.sec + 20) * 1000);
+  t.played = true;
+  if (!replay) say(s, `▶️ *${t.title}* (${fmt(t.sec)})\nRequested by ${t.by}`);
 }
 
 async function open(s) {
@@ -266,7 +299,10 @@ export async function play(socket, chat, query, by) {
   if (s && s.queue.length >= config.maxQueue)
     return `Queue is full (${config.maxQueue}).`;
   if (!s)
-    sessions.set(chat, (s = { chat, queue: [], cur: null, ready: false }));
+    sessions.set(
+      chat,
+      (s = { chat, queue: [], cur: null, ready: false, loop: "off", paused: false }),
+    );
 
   const fresh = !s.opening && !s.call;
   if (fresh) s.opening = true;
@@ -346,9 +382,64 @@ export function skip(chat) {
   const s = sessions.get(chat);
   const t = s?.cur;
   if (!t) return NONE;
+  t.skipped = true; // skip always advances, even when looping one track
   s.player?.stop();
   setTimeout(() => next(s, t), 1500);
   return `⏭️ Skipped *${t.title}*`;
+}
+
+export function pause(chat) {
+  const s = sessions.get(chat);
+  const t = s?.cur;
+  if (!t) return NONE;
+  if (s.paused) return "Already paused.";
+  if (typeof s.player?.pause !== "function")
+    return "Pause isn't supported by this voice engine.";
+  s.player.pause();
+  s.paused = true;
+  // Stop the fallback timer so the track isn't skipped while paused.
+  clearTimeout(t.timer);
+  t.left = Math.max(0, (t.deadline ?? Date.now()) - Date.now());
+  return `⏸️ Paused *${t.title}*`;
+}
+
+export function resume(chat) {
+  const s = sessions.get(chat);
+  const t = s?.cur;
+  if (!t) return NONE;
+  if (!s.paused) return "Not paused.";
+  if (typeof s.player?.unpause !== "function")
+    return "Resume isn't supported by this voice engine.";
+  s.player.unpause();
+  s.paused = false;
+  arm(s, t, t.left ?? (t.sec + 20) * 1000);
+  return `▶️ Resumed *${t.title}*`;
+}
+
+const LOOPS = {
+  off: "off",
+  none: "off",
+  track: "track",
+  song: "track",
+  one: "track",
+  queue: "queue",
+  all: "queue",
+};
+
+export function loop(chat, arg) {
+  const s = sessions.get(chat);
+  if (!s) return NONE;
+  const order = ["off", "track", "queue"];
+  const mode = arg
+    ? LOOPS[String(arg).toLowerCase()]
+    : order[(order.indexOf(s.loop ?? "off") + 1) % order.length];
+  if (!mode) return "Use: !loop [off|track|queue]";
+  s.loop = mode;
+  return {
+    off: "➡️ Loop off.",
+    track: "🔂 Looping the current track.",
+    queue: "🔁 Looping the whole queue.",
+  }[mode];
 }
 
 export function stop(chat) {
@@ -363,10 +454,18 @@ export function queue(chat) {
   if (!s) return NONE;
   const lines = s.queue.slice(0, 10).map((t, i) => `${i + 1}. ${label(t)}`);
   if (s.queue.length > 10) lines.push(`…and ${s.queue.length - 10} more`);
+  const flags = [
+    s.paused ? "⏸️ paused" : null,
+    s.loop === "track" ? "🔂 loop: track" : null,
+    s.loop === "queue" ? "🔁 loop: queue" : null,
+  ].filter(Boolean);
   return [
     s.cur ? `▶️ *${s.cur.title}* (${fmt(s.cur.sec)})` : "Nothing playing yet.",
+    flags.length ? flags.join(" · ") : null,
     ...lines,
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 export const shutdown = () =>

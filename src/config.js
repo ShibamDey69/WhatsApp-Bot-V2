@@ -8,8 +8,8 @@ const {
   AUTH_DIR = "data/auth",
   DB_FILE = "data/db.json",
   MAX_TRACK_MIN = "10",
-  MAX_CALLS = "3",
-  MAX_QUEUE = "20",
+  MAX_CALLS = "5",
+  MAX_QUEUE = "200",
   IDLE_MS = "120000",
 } = process.env;
 
