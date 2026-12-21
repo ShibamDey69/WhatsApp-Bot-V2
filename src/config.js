@@ -13,19 +13,29 @@ const {
   IDLE_MS = "120000",
 } = process.env;
 
-const digits = (value) => value.replace(/\D/g, "");
+const digitsOnly = (value) => value.replace(/\D/g, "");
+
+const toNumber = (name, value) => {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    throw new Error(`Invalid value for ${name}: "${value}"`);
+  }
+  return number;
+};
 
 export default Object.freeze({
-  phoneNumber: digits(PHONE_NUMBER),
-  owners: new Set([PHONE_NUMBER, ...OWNER.split(",")].map(digits).filter(Boolean)),
+  phoneNumber: digitsOnly(PHONE_NUMBER),
+  owners: new Set(
+    [PHONE_NUMBER, ...OWNER.split(",")].map(digitsOnly).filter(Boolean),
+  ),
   sessionId: SESSION_ID,
   prefix: PREFIX,
-  cooldownMs: Number(COOLDOWN_MS),
+  cooldownMs: toNumber("COOLDOWN_MS", COOLDOWN_MS),
   logLevel: LOG_LEVEL,
   authDir: AUTH_DIR,
   dbFile: DB_FILE,
-  maxTrackSec: Number(MAX_TRACK_MIN) * 60,
-  maxCalls: Number(MAX_CALLS),
-  maxQueue: Number(MAX_QUEUE),
-  idleMs: Number(IDLE_MS),
+  maxTrackSec: toNumber("MAX_TRACK_MIN", MAX_TRACK_MIN) * 60,
+  maxCalls: toNumber("MAX_CALLS", MAX_CALLS),
+  maxQueue: toNumber("MAX_QUEUE", MAX_QUEUE),
+  idleMs: toNumber("IDLE_MS", IDLE_MS),
 });

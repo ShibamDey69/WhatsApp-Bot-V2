@@ -5,315 +5,458 @@ import { Worker } from "node:worker_threads";
 import { isJidGroup } from "baileys";
 import ffmpeg from "ffmpeg-static";
 import config from "../config.js";
+import { jidUser } from "./access.js";
+import { formatDuration } from "./format.js";
 import logger from "./logger.js";
 
+const TEMP_DIR = join(tmpdir(), "wa-bot-music");
+const CALL_ANSWER_TIMEOUT_MS = 90_000;
+const DOWNLOAD_ATTEMPTS = 3;
+const SKIP_DELAY_MS = 1_500;
+const PLAYBACK_GRACE_SECONDS = 20;
+const QUEUE_PREVIEW_LIMIT = 10;
+
+const NOTHING_PLAYING = "Nothing is playing here.";
+const LOOP_MODES = {
+  off: "off",
+  none: "off",
+  track: "track",
+  song: "track",
+  one: "track",
+  queue: "queue",
+  all: "queue",
+};
+const LOOP_CYCLE = ["off", "track", "queue"];
+const LOOP_MESSAGES = {
+  off: "Loop off.",
+  track: "Looping the current track.",
+  queue: "Looping the whole queue.",
+};
+
 const sessions = new Map();
-const live = (s) => sessions.get(s.chat) === s;
-let voip, calls, sock, worker;
-let counter = 0;
-let requestId = 0;
-const pending = new Map();
+const pendingRequests = new Map();
 
-const DIR = join(tmpdir(), "wa-bot-music");
-const NONE = "Nothing is playing here.";
-const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-const userPart = (jid) => String(jid).split(/[:@]/)[0];
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const say = (s, text) => sock.sendMessage(s.chat, { text }).catch(() => {});
-const label = (t) => (t.sec ? `${t.title} (${fmt(t.sec)})` : t.title);
-const reason = (t) =>
-  t.long ? `Skipped (too long): ${t.title}` : `Couldn't download: ${t.title}`;
+let voip;
+let callManager;
+let socket;
+let musicWorker;
+let trackCounter = 0;
+let requestCounter = 0;
 
-const failAll = (error) => {
-  for (const p of pending.values()) p.reject(error);
-  pending.clear();
-  worker = null;
-};
+const isActive = (session) => sessions.get(session.chat) === session;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const getWorker = () => {
-  if (worker) return worker;
-  worker = new Worker(new URL("./music-worker.js", import.meta.url));
-  worker.unref();
-  worker.on("message", ({ id, result, error }) => {
-    const p = pending.get(id);
-    if (!p) return;
-    pending.delete(id);
-    if (error) p.reject(new Error(error));
-    else p.resolve(result);
-  });
-  worker.on("error", failAll);
-  worker.on("exit", () => failAll(new Error("music worker exited")));
-  return worker;
-};
+const trackLabel = (track) =>
+  track.seconds
+    ? `${track.title} (${formatDuration(track.seconds)})`
+    : track.title;
 
-const rpc = (type, payload, signal) =>
-  new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(new Error("aborted"));
-    const w = getWorker();
-    const id = ++requestId;
-    const onAbort = () => {
-      pending.delete(id);
-      w.postMessage({ type: "abort", id });
-      reject(new Error("aborted"));
-    };
-    const done = (fn) => (value) => {
-      signal?.removeEventListener("abort", onAbort);
-      fn(value);
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    pending.set(id, { resolve: done(resolve), reject: done(reject) });
-    w.postMessage({ type, id, ...payload });
-  });
+const failureReason = (track) =>
+  track.tooLong
+    ? `Skipped (too long): ${track.title}`
+    : `Couldn't download: ${track.title}`;
 
-const notify = (s, t) => {
-  if (t.told) return;
-  t.told = true;
-  say(s, reason(t));
-};
-
-async function load(socket) {
-  sock = socket;
-  if (calls) return;
-  if (ffmpeg) process.env.FFMPEG_PATH ??= ffmpeg;
-  await rm(DIR, { recursive: true, force: true });
-  await import("node-datachannel");
-  voip = await import("baileys-voip");
-  calls = voip.createCallManager(sock);
+function say(session, text) {
+  socket
+    .sendMessage(session.chat, { text })
+    .catch((error) =>
+      logger.warn({ err: error, chat: session.chat }, "call message failed"),
+    );
 }
 
-const track = (v) => ({
-  n: ++counter,
-  id: v.videoId,
-  url: `https://youtu.be/${v.videoId}`,
-  title: v.title,
-  sec: v.seconds,
-  ac: new AbortController(),
+function notifyFailure(session, track) {
+  if (track.notified) return;
+  track.notified = true;
+  say(session, failureReason(track));
+}
+
+function rejectPending(error) {
+  for (const request of pendingRequests.values()) request.reject(error);
+  pendingRequests.clear();
+  musicWorker = null;
+}
+
+function getMusicWorker() {
+  if (musicWorker) return musicWorker;
+
+  musicWorker = new Worker(new URL("./music-worker.js", import.meta.url));
+  musicWorker.unref();
+  musicWorker.on("message", ({ id, result, error }) => {
+    const request = pendingRequests.get(id);
+    if (!request) return;
+
+    pendingRequests.delete(id);
+    if (error) request.reject(new Error(error));
+    else request.resolve(result);
+  });
+  musicWorker.on("error", rejectPending);
+  musicWorker.on("exit", () => rejectPending(new Error("Music worker exited")));
+
+  return musicWorker;
+}
+
+function request(type, payload, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error("aborted"));
+
+    const worker = getMusicWorker();
+    const id = ++requestCounter;
+
+    const onAbort = () => {
+      pendingRequests.delete(id);
+      worker.postMessage({ type: "abort", id });
+      reject(new Error("aborted"));
+    };
+    const settle = (callback) => (value) => {
+      signal?.removeEventListener("abort", onAbort);
+      callback(value);
+    };
+
+    signal?.addEventListener("abort", onAbort, { once: true });
+    pendingRequests.set(id, {
+      resolve: settle(resolve),
+      reject: settle(reject),
+    });
+    worker.postMessage({ type, id, ...payload });
+  });
+}
+
+async function loadEngine(sock) {
+  socket = sock;
+  if (callManager) return;
+
+  if (ffmpeg) process.env.FFMPEG_PATH ??= ffmpeg;
+  await rm(TEMP_DIR, { recursive: true, force: true });
+  await import("node-datachannel");
+  voip = await import("baileys-voip");
+  callManager = voip.createCallManager(socket);
+}
+
+const createTrack = (video) => ({
+  number: ++trackCounter,
+  videoId: video.videoId,
+  url: `https://youtu.be/${video.videoId}`,
+  title: video.title,
+  seconds: video.seconds,
+  controller: new AbortController(),
 });
 
+function armTrackTimer(session, track, delayMs) {
+  clearTimeout(track.timer);
+  track.deadline = Date.now() + delayMs;
+  track.timer = setTimeout(() => advance(session, track), delayMs);
+}
 
-// Fallback timer that moves on if the player never reports Idle.
-const arm = (s, t, ms) => {
-  clearTimeout(t.timer);
-  t.deadline = Date.now() + ms;
-  t.timer = setTimeout(() => next(s, t), ms);
-};
-
-async function find(query) {
-  const fits = (sec) => sec > 0 && sec <= config.maxTrackSec;
+async function findTracks(query) {
+  const fitsLimit = (seconds) => seconds > 0 && seconds <= config.maxTrackSec;
   const videoId = query.match(/(?:v=|youtu\.be\/|shorts\/)([\w-]{11})/)?.[1];
   const listId = query.match(/[?&]list=([\w-]+)/)?.[1];
 
   if (listId && !videoId) {
-    const pl = await rpc("playlist", { listId });
-    const videos = pl.videos.filter(
-      (v) => v.videoId && (!v.seconds || fits(v.seconds)),
+    const playlist = await request("playlist", { listId });
+    const videos = playlist.videos.filter(
+      (video) => video.videoId && (!video.seconds || fitsLimit(video.seconds)),
     );
-    return { list: videos.map(track), name: pl.title };
+    return { list: videos.map(createTrack), name: playlist.title };
   }
 
   const video = videoId
-    ? await rpc("search", { arg: { videoId } })
-    : (await rpc("search", { arg: query })).find((v) => fits(v.seconds));
-  return { list: video && fits(video.seconds) ? [track(video)] : [] };
+    ? await request("search", { arg: { videoId } })
+    : (await request("search", { arg: query })).find((result) =>
+        fitsLimit(result.seconds),
+      );
+
+  return {
+    list: video && fitsLimit(video.seconds) ? [createTrack(video)] : [],
+  };
 }
 
-const download = async (t) => {
-  if (!t.sec) {
+async function downloadTrack(track) {
+  const { signal } = track.controller;
+
+  if (!track.seconds) {
     try {
-      const v = await rpc("search", { arg: { videoId: t.id } }, t.ac.signal);
-      t.sec = v?.seconds ?? 0;
+      const video = await request(
+        "search",
+        { arg: { videoId: track.videoId } },
+        signal,
+      );
+      track.seconds = video?.seconds ?? 0;
     } catch {
       return null;
     }
-    if (t.sec > config.maxTrackSec) t.long = true;
-    if (!t.sec || t.long) return null;
+
+    if (track.seconds > config.maxTrackSec) track.tooLong = true;
+    if (!track.seconds || track.tooLong) return null;
   }
-  for (let i = 1; i <= 3 && !t.ac.signal.aborted; i++) {
+
+  for (
+    let attempt = 1;
+    attempt <= DOWNLOAD_ATTEMPTS && !signal.aborted;
+    attempt++
+  ) {
     try {
-      return await rpc(
+      return await request(
         "download",
-        { url: t.url, outputDir: join(DIR, String(t.n)) },
-        t.ac.signal,
+        { url: track.url, outputDir: join(TEMP_DIR, String(track.number)) },
+        signal,
       );
-    } catch (err) {
-      if (t.ac.signal.aborted) return null;
-      logger.warn({ err, try: i }, "download failed");
-      await sleep(1000 * i);
+    } catch (error) {
+      if (signal.aborted) return null;
+      logger.warn({ err: error, attempt }, "track download failed");
+      await sleep(1000 * attempt);
     }
   }
+
   return null;
-};
+}
 
-const prefetch = (s) => {
-  const t = s.queue[0];
-  if (!t || t.file) return;
-  t.file = download(t);
-  t.file.then((path) => {
-    if (path || t.ac.signal.aborted || !live(s)) return;
-    const i = s.queue.indexOf(t);
-    if (i < 0) return;
-    notify(s, t);
-    s.queue.splice(i, 1);
-    drop(t);
-    prefetch(s);
+function prefetch(session) {
+  const track = session.queue[0];
+  if (!track || track.file) return;
+
+  track.file = downloadTrack(track);
+  track.file.then((path) => {
+    if (path || track.controller.signal.aborted || !isActive(session)) return;
+
+    const index = session.queue.indexOf(track);
+    if (index < 0) return;
+
+    notifyFailure(session, track);
+    session.queue.splice(index, 1);
+    discardTrack(track);
+    prefetch(session);
   });
-};
+}
 
-const drop = (t) => {
-  clearTimeout(t.timer);
-  t.ac.abort();
-  Promise.resolve(t.file)
+function discardTrack(track) {
+  clearTimeout(track.timer);
+  track.controller.abort();
+
+  const directory = join(TEMP_DIR, String(track.number));
+  Promise.resolve(track.file)
     .then(() =>
-      rm(join(DIR, String(t.n)), {
+      rm(directory, {
         recursive: true,
         force: true,
         maxRetries: 8,
         retryDelay: 400,
       }),
     )
-    .catch(() => {});
-};
+    .catch((error) =>
+      logger.warn({ err: error, directory }, "track cleanup failed"),
+    );
+}
 
-function watch(s) {
-  const mine = new Set(
-    [sock.user?.id, sock.user?.lid].filter(Boolean).map(userPart),
+function syncIdleTimer(session) {
+  const self = new Set(
+    [socket.user?.id, socket.user?.lid].filter(Boolean).map(jidUser),
   );
   const listeners =
-    s.call.kind === "group"
-      ? Array.from(s.call.participants ?? [], (p) =>
-          userPart(p?.jid ?? p),
-        ).filter((u) => !mine.has(u)).length
+    session.call?.kind === "group"
+      ? Array.from(session.call.participants ?? [], (participant) =>
+          jidUser(participant?.jid ?? participant),
+        ).filter((user) => !self.has(user)).length
       : 1;
-  const idle = !listeners || !s.cur;
-  if (idle && !s.timer) {
-    s.timer = setTimeout(
+  const idle = !listeners || !session.current;
+
+  if (idle && !session.idleTimer) {
+    session.idleTimer = setTimeout(
       () =>
-        end(
-          s,
+        endSession(
+          session,
           "Left the call: nobody listening or nothing queued for 2 minutes.",
         ),
       config.idleMs,
     );
-  } else if (!idle && s.timer) {
-    clearTimeout(s.timer);
-    s.timer = null;
+  } else if (!idle && session.idleTimer) {
+    clearTimeout(session.idleTimer);
+    session.idleTimer = null;
   }
 }
 
-async function next(s, from) {
-  if (!live(s) || s.cur !== from) return;
-  s.paused = false;
-
-  // Track loop replays the same downloaded file. A manual skip always moves on.
-  const replay = Boolean(from?.played && !from.skipped && s.loop === "track");
-  let t;
-  if (replay) {
-    clearTimeout(from.timer);
-    t = from;
+function retireTrack(session, track) {
+  if (track.played && session.loop === "queue") {
+    clearTimeout(track.timer);
+    track.timer = undefined;
+    track.played = false;
+    track.skipped = false;
+    session.queue.push(track);
   } else {
-    if (from) {
-      // Queue loop: put a fresh copy at the back. Tracks that never played
-      // (failed downloads) are not re-queued, so they cannot loop forever.
-      if (from.played && s.loop === "queue") {
-        // Keep the file and requeue the same track, so it isn't downloaded again.
-        clearTimeout(from.timer);
-        from.timer = undefined;
-        from.played = false;
-        from.skipped = false;
-        s.queue.push(from);
-      } else {
-        drop(from);
-      }
-     }
-    t = s.queue.shift() ?? null;
+    discardTrack(track);
   }
-
-  s.cur = t;
-  watch(s);
-  if (!t) return say(s, "Queue finished. Add more with !play.");
-
-  t.file ??= download(t);
-  prefetch(s);
-  const path = await t.file;
-  if (!live(s) || s.cur !== t) return;
-  if (!path) {
-    notify(s, t);
-    return next(s, t);
-  }
-
-  s.player.play(voip.createAudioResource(path));
-  arm(s, t, (t.sec + 20) * 1000);
-  t.played = true;
-  if (!replay) say(s, `▶️ *${t.title}* (${fmt(t.sec)})\nRequested by ${t.by}`);
 }
 
-async function open(s) {
+async function advance(session, previous) {
+  if (!isActive(session) || session.current !== previous) return;
+  session.paused = false;
+
+  const replay = Boolean(
+    previous?.played && !previous.skipped && session.loop === "track",
+  );
+  let track;
+
+  if (replay) {
+    clearTimeout(previous.timer);
+    track = previous;
+  } else {
+    if (previous) retireTrack(session, previous);
+    track = session.queue.shift() ?? null;
+  }
+
+  session.current = track;
+  syncIdleTimer(session);
+
+  if (!track) {
+    say(session, `Queue finished. Add more with ${config.prefix}play.`);
+    return;
+  }
+
+  track.file ??= downloadTrack(track);
+  prefetch(session);
+
+  const path = await track.file;
+  if (!isActive(session) || session.current !== track) return;
+
+  if (!path) {
+    notifyFailure(session, track);
+    return advance(session, track);
+  }
+
+  session.player.play(voip.createAudioResource(path));
+  armTrackTimer(
+    session,
+    track,
+    (track.seconds + PLAYBACK_GRACE_SECONDS) * 1000,
+  );
+  track.played = true;
+
+  if (!replay) {
+    say(
+      session,
+      `Now playing: *${track.title}* (${formatDuration(track.seconds)})\nRequested by ${track.requestedBy}`,
+    );
+  }
+}
+
+async function openCall(session) {
   try {
     const { CallStatus, AudioPlayerStatus, createAudioPlayer, entersState } =
       voip;
-    s.call = isJidGroup(s.chat)
-      ? await calls.placeGroupCall(s.chat)
-      : await calls.place(s.chat);
-    s.player = createAudioPlayer();
 
-    s.call.on(
-      "stateChange",
-      (_, to) => to.status === CallStatus.Ended && end(s, "The call ended."),
-    );
-    s.call.on("error", (error) => end(s, "Call error.", error));
-    for (const e of ["participantJoin", "participantLeave", "rosterUpdate"])
-      s.call.on(e, () => watch(s));
-    s.player.on(
-      "stateChange",
-      (_, to) => to.status === AudioPlayerStatus.Idle && next(s, s.cur),
-    );
-    s.player.on("error", () => next(s, s.cur));
+    session.call = isJidGroup(session.chat)
+      ? await callManager.placeGroupCall(session.chat)
+      : await callManager.place(session.chat);
+    session.player = createAudioPlayer();
 
-    watch(s);
-    await entersState(s.call, CallStatus.Active, 90000);
-    s.call.subscribe(s.player);
-    s.ready = true;
-    await next(s, null);
+    session.call.on("stateChange", (_, to) => {
+      if (to.status === CallStatus.Ended) {
+        endSession(session, "The call ended.");
+      }
+    });
+    session.call.on("error", (error) =>
+      endSession(session, "Call error.", error),
+    );
+    for (const event of [
+      "participantJoin",
+      "participantLeave",
+      "rosterUpdate",
+    ]) {
+      session.call.on(event, () => syncIdleTimer(session));
+    }
+
+    session.player.on("stateChange", (_, to) => {
+      if (to.status === AudioPlayerStatus.Idle) {
+        advance(session, session.current);
+      }
+    });
+    session.player.on("error", (error) => {
+      logger.warn({ err: error }, "audio player error");
+      advance(session, session.current);
+    });
+
+    syncIdleTimer(session);
+    await entersState(session.call, CallStatus.Active, CALL_ANSWER_TIMEOUT_MS);
+    session.call.subscribe(session.player);
+    session.ready = true;
+    await advance(session, null);
   } catch (error) {
-    end(s, "Couldn't start the call.", error);
+    endSession(session, "Couldn't start the call.", error);
   }
 }
 
-async function end(s, text, error) {
-  if (!live(s)) return;
-  sessions.delete(s.chat);
-  clearTimeout(s.timer);
-  if (error) logger.error({ err: error }, "voice call");
-  for (const t of [s.cur, ...s.queue]) if (t) drop(t);
+async function endSession(session, text, error) {
+  if (!isActive(session)) return;
+
+  sessions.delete(session.chat);
+  clearTimeout(session.idleTimer);
+  if (error) logger.error({ err: error }, "voice call failed");
+
+  for (const track of [session.current, ...session.queue]) {
+    if (track) discardTrack(track);
+  }
+
   try {
-    s.player?.stop();
-    await s.call?.hangup();
-  } catch {}
-  if (text) say(s, text);
+    session.player?.stop();
+    await session.call?.hangup();
+  } catch (hangupError) {
+    logger.warn({ err: hangupError }, "hangup failed");
+  }
+
+  if (text) say(session, text);
 }
 
-export async function play(socket, chat, query, by) {
-  let s = sessions.get(chat);
-  if (!s && sessions.size >= config.maxCalls)
-    return `All ${config.maxCalls} call slots are in use right now. Try again when one ends.`;
-  if (s && s.queue.length >= config.maxQueue)
-    return `Queue is full (${config.maxQueue}).`;
-  if (!s)
-    sessions.set(
-      chat,
-      (s = { chat, queue: [], cur: null, ready: false, loop: "off", paused: false }),
-    );
+async function startFirstTrack(session) {
+  while (session.queue.length) {
+    const track = session.queue[0];
+    track.file ??= downloadTrack(track);
 
-  const fresh = !s.opening && !s.call;
-  if (fresh) s.opening = true;
+    if (await track.file) return { track };
+
+    session.queue.shift();
+    discardTrack(track);
+    if (!session.queue.length) return { failure: failureReason(track) };
+    notifyFailure(session, track);
+  }
+
+  return {};
+}
+
+export async function play(sock, chat, query, requestedBy) {
+  let session = sessions.get(chat);
+
+  if (!session && sessions.size >= config.maxCalls) {
+    return `All ${config.maxCalls} call slots are in use right now. Try again when one ends.`;
+  }
+  if (session && session.queue.length >= config.maxQueue) {
+    return `Queue is full (${config.maxQueue}).`;
+  }
+
+  if (!session) {
+    session = {
+      chat,
+      queue: [],
+      current: null,
+      ready: false,
+      loop: "off",
+      paused: false,
+    };
+    sessions.set(chat, session);
+  }
+
+  const fresh = !session.opening && !session.call;
+  if (fresh) session.opening = true;
 
   const fail = (text) => {
-    if (fresh) s.queue.length ? open(s) : live(s) && sessions.delete(chat);
+    if (fresh) {
+      if (session.queue.length) openCall(session);
+      else if (isActive(session)) sessions.delete(chat);
+    }
     return text;
   };
 
   try {
-    await load(socket);
+    await loadEngine(sock);
   } catch (error) {
     logger.error({ err: error }, "voice engine failed to load");
     return fail(
@@ -323,144 +466,148 @@ export async function play(socket, chat, query, by) {
 
   let found;
   try {
-    found = await find(query);
+    found = await findTracks(query);
   } catch (error) {
-    logger.error({ err: error }, "search failed");
+    logger.error({ err: error }, "track search failed");
     return fail("Search failed.");
   }
+
   const { list, name } = found;
-  if (!list.length)
+  if (!list.length) {
     return fail(
       name
         ? "That playlist is empty, private or has no usable tracks."
-        : `No result under ${fmt(config.maxTrackSec)} minutes.`,
+        : `No result under ${Math.round(config.maxTrackSec / 60)} minutes.`,
     );
-
-  const added = list.slice(0, Math.max(0, config.maxQueue - s.queue.length));
-  const cut = list.length - added.length;
-  for (const t of added) {
-    t.by = by;
-    s.queue.push(t);
   }
-  const start = s.queue.length - added.length + 1;
+
+  const added = list.slice(
+    0,
+    Math.max(0, config.maxQueue - session.queue.length),
+  );
+  const skipped = list.length - added.length;
+  for (const track of added) {
+    track.requestedBy = requestedBy;
+    session.queue.push(track);
+  }
+  const firstPosition = session.queue.length - added.length + 1;
 
   if (fresh) {
-    let first = null;
-    while (s.queue.length && !first) {
-      const t = s.queue[0];
-      t.file ??= download(t);
-      if (await t.file) {
-        first = t;
-        break;
-      }
-      s.queue.shift();
-      drop(t);
-      if (!s.queue.length) return fail(reason(t));
-      notify(s, t);
-    }
-    if (!first) return fail(reason(added[0]));
-    open(s);
-    const more = s.queue.length - 1;
+    const { track: first, failure } = await startFirstTrack(session);
+    if (!first) return fail(failure ?? failureReason(added[0]));
+
+    openCall(session);
+
+    const remaining = session.queue.length - 1;
     return [
       `Calling this ${isJidGroup(chat) ? "group" : "chat"}. Join the call to listen.`,
-      label(first),
-      name && more > 0 ? `+${more} more from *${name}*` : null,
-      cut > 0 ? `(${cut} not added, queue limit)` : null,
+      trackLabel(first),
+      name && remaining > 0 ? `+${remaining} more from *${name}*` : null,
+      skipped > 0 ? `(${skipped} not added, queue limit)` : null,
     ]
       .filter(Boolean)
       .join("\n");
   }
 
-  if (s.ready && !s.cur) next(s, null);
-  else prefetch(s);
+  if (session.ready && !session.current) advance(session, null);
+  else prefetch(session);
 
-  if (!name) return `➕ #${s.queue.length} ${label(added[0])}`;
-  return `➕ ${added.length} tracks from *${name}* (#${start}–#${s.queue.length})${cut > 0 ? `, ${cut} not added (queue limit)` : ""}`;
+  if (!name) return `Queued #${session.queue.length}: ${trackLabel(added[0])}`;
+
+  const limitNote = skipped > 0 ? `, ${skipped} not added (queue limit)` : "";
+  return `Queued ${added.length} tracks from *${name}* (#${firstPosition}-#${session.queue.length})${limitNote}`;
 }
 
 export function skip(chat) {
-  const s = sessions.get(chat);
-  const t = s?.cur;
-  if (!t) return NONE;
-  t.skipped = true; // skip always advances, even when looping one track
-  s.player?.stop();
-  setTimeout(() => next(s, t), 1500);
-  return `⏭️ Skipped *${t.title}*`;
+  const session = sessions.get(chat);
+  const track = session?.current;
+  if (!track) return NOTHING_PLAYING;
+
+  track.skipped = true;
+  session.player?.stop();
+  setTimeout(() => advance(session, track), SKIP_DELAY_MS);
+  return `Skipped *${track.title}*`;
 }
 
 export function pause(chat) {
-  const s = sessions.get(chat);
-  const t = s?.cur;
-  if (!t) return NONE;
-  if (s.paused) return "Already paused.";
-  if (typeof s.player?.pause !== "function")
+  const session = sessions.get(chat);
+  const track = session?.current;
+  if (!track) return NOTHING_PLAYING;
+  if (session.paused) return "Already paused.";
+  if (typeof session.player?.pause !== "function") {
     return "Pause isn't supported by this voice engine.";
-  s.player.pause();
-  s.paused = true;
-  // Stop the fallback timer so the track isn't skipped while paused.
-  clearTimeout(t.timer);
-  t.left = Math.max(0, (t.deadline ?? Date.now()) - Date.now());
-  return `⏸️ Paused *${t.title}*`;
+  }
+
+  session.player.pause();
+  session.paused = true;
+  clearTimeout(track.timer);
+  track.remainingMs = Math.max(0, (track.deadline ?? Date.now()) - Date.now());
+  return `Paused *${track.title}*`;
 }
 
 export function resume(chat) {
-  const s = sessions.get(chat);
-  const t = s?.cur;
-  if (!t) return NONE;
-  if (!s.paused) return "Not paused.";
-  if (typeof s.player?.unpause !== "function")
+  const session = sessions.get(chat);
+  const track = session?.current;
+  if (!track) return NOTHING_PLAYING;
+  if (!session.paused) return "Not paused.";
+  if (typeof session.player?.unpause !== "function") {
     return "Resume isn't supported by this voice engine.";
-  s.player.unpause();
-  s.paused = false;
-  arm(s, t, t.left ?? (t.sec + 20) * 1000);
-  return `▶️ Resumed *${t.title}*`;
+  }
+
+  session.player.unpause();
+  session.paused = false;
+  armTrackTimer(
+    session,
+    track,
+    track.remainingMs ?? (track.seconds + PLAYBACK_GRACE_SECONDS) * 1000,
+  );
+  return `Resumed *${track.title}*`;
 }
 
-const LOOPS = {
-  off: "off",
-  none: "off",
-  track: "track",
-  song: "track",
-  one: "track",
-  queue: "queue",
-  all: "queue",
-};
+export function loop(chat, argument) {
+  const session = sessions.get(chat);
+  if (!session) return NOTHING_PLAYING;
 
-export function loop(chat, arg) {
-  const s = sessions.get(chat);
-  if (!s) return NONE;
-  const order = ["off", "track", "queue"];
-  const mode = arg
-    ? LOOPS[String(arg).toLowerCase()]
-    : order[(order.indexOf(s.loop ?? "off") + 1) % order.length];
-  if (!mode) return "Use: !loop [off|track|queue]";
-  s.loop = mode;
-  return {
-    off: "➡️ Loop off.",
-    track: "🔂 Looping the current track.",
-    queue: "🔁 Looping the whole queue.",
-  }[mode];
+  const mode = argument
+    ? LOOP_MODES[String(argument).toLowerCase()]
+    : LOOP_CYCLE[
+        (LOOP_CYCLE.indexOf(session.loop ?? "off") + 1) % LOOP_CYCLE.length
+      ];
+  if (!mode) return `Use: ${config.prefix}loop [off|track|queue]`;
+
+  session.loop = mode;
+  return LOOP_MESSAGES[mode];
 }
 
 export function stop(chat) {
-  const s = sessions.get(chat);
-  if (!s) return NONE;
-  end(s, "⏹️ Stopped. Left the call.");
+  const session = sessions.get(chat);
+  if (!session) return NOTHING_PLAYING;
+
+  endSession(session, "Stopped. Left the call.");
   return null;
 }
 
 export function queue(chat) {
-  const s = sessions.get(chat);
-  if (!s) return NONE;
-  const lines = s.queue.slice(0, 10).map((t, i) => `${i + 1}. ${label(t)}`);
-  if (s.queue.length > 10) lines.push(`…and ${s.queue.length - 10} more`);
+  const session = sessions.get(chat);
+  if (!session) return NOTHING_PLAYING;
+
+  const lines = session.queue
+    .slice(0, QUEUE_PREVIEW_LIMIT)
+    .map((track, index) => `${index + 1}. ${trackLabel(track)}`);
+  if (session.queue.length > QUEUE_PREVIEW_LIMIT) {
+    lines.push(`…and ${session.queue.length - QUEUE_PREVIEW_LIMIT} more`);
+  }
+
   const flags = [
-    s.paused ? "⏸️ paused" : null,
-    s.loop === "track" ? "🔂 loop: track" : null,
-    s.loop === "queue" ? "🔁 loop: queue" : null,
+    session.paused ? "paused" : null,
+    session.loop === "track" ? "loop: track" : null,
+    session.loop === "queue" ? "loop: queue" : null,
   ].filter(Boolean);
+
   return [
-    s.cur ? `▶️ *${s.cur.title}* (${fmt(s.cur.sec)})` : "Nothing playing yet.",
+    session.current
+      ? `Now playing: *${session.current.title}* (${formatDuration(session.current.seconds)})`
+      : "Nothing playing yet.",
     flags.length ? flags.join(" · ") : null,
     ...lines,
   ]
@@ -469,4 +616,4 @@ export function queue(chat) {
 }
 
 export const shutdown = () =>
-  Promise.all([...sessions.values()].map((s) => end(s)));
+  Promise.all([...sessions.values()].map((session) => endSession(session)));

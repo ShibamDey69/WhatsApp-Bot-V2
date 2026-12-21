@@ -1,14 +1,34 @@
 import { jidNormalizedUser } from "baileys";
 
-// Stable id for access lists: LID when known, otherwise the phone JID. Groups pass through.
+export const jidUser = (jid) => String(jid).split(/[:@]/)[0];
+
 export async function userId(sock, jid) {
-  jid = jidNormalizedUser(jid);
-  if (jid.endsWith("@lid") || jid.endsWith("@g.us")) return jid;
-  return (await sock.signalRepository.lidMapping.getLIDForPN(jid)) ?? jid;
+  const normalized = jidNormalizedUser(jid);
+
+  if (normalized.endsWith("@lid") || normalized.endsWith("@g.us")) {
+    return normalized;
+  }
+
+  const lid = await sock.signalRepository.lidMapping.getLIDForPN(normalized);
+  return lid ?? normalized;
 }
 
-// Phone number digits for a LID, when WhatsApp has told us the mapping.
-export async function phoneOf(sock, jid) {
-  if (!jid.endsWith("@lid")) return jid.split(/[:@]/)[0];
-  return (await sock.signalRepository.lidMapping.getPNForLID(jid))?.split(/[:@]/)[0];
+const ownerLids = new Map();
+
+async function ownerLid(sock, number) {
+  if (!ownerLids.has(number)) {
+    const lid = await sock.signalRepository.lidMapping.getLIDForPN(
+      `${number}@s.whatsapp.net`,
+    );
+    if (!lid) return undefined;
+    ownerLids.set(number, jidNormalizedUser(lid));
+  }
+  return ownerLids.get(number);
+}
+
+export async function isOwnerId(sock, id, ownerNumbers) {
+  for (const number of ownerNumbers) {
+    if ((await ownerLid(sock, number)) === id) return true;
+  }
+  return !id.endsWith("@lid") && ownerNumbers.has(jidUser(id));
 }

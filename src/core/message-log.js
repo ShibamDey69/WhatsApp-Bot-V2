@@ -1,15 +1,30 @@
-import { stripVTControlCharacters, styleText } from "node:util";
+import { stripVTControlCharacters } from "node:util";
 import { proto } from "baileys";
+import chalk from "chalk";
+import config from "../config.js";
 
-const colors = {
-  system: "gray",
-  bot: "magenta",
-  private: "green",
-  group: "cyan",
-  owner: "yellow",
+const MAX_FIELD_LENGTH = 80;
+
+const BADGES = {
+  system: chalk.bgGray.whiteBright.bold,
+  bot: chalk.bgMagentaBright.black.bold,
+  private: chalk.bgGreenBright.black.bold,
+  group: chalk.bgCyanBright.black.bold,
 };
 
-const clean = (value, maxLength = 80) => {
+const style = {
+  time: chalk.bgBlackBright.whiteBright,
+  self: chalk.bgBlueBright.whiteBright.bold,
+  name: chalk.magentaBright.bold,
+  phone: chalk.blueBright,
+  place: chalk.yellowBright.bold,
+  arrow: chalk.gray,
+  command: chalk.bgMagenta.whiteBright.bold,
+  text: chalk.whiteBright,
+  meta: chalk.italic.gray,
+};
+
+const clean = (value, maxLength = MAX_FIELD_LENGTH) => {
   const line = stripVTControlCharacters(String(value ?? ""))
     .replace(/[\p{Cc}\u202A-\u202E\u2066-\u2069]+/gu, " ")
     .trim();
@@ -17,47 +32,69 @@ const clean = (value, maxLength = 80) => {
   return line.length > maxLength ? `${line.slice(0, maxLength - 1)}…` : line;
 };
 
-export async function logMessage(message, getGroup) {
-  const { chat, fromMe, isGroup, kind, type, stub, name, text, number } =
-    message;
+const formatTime = (timestamp) =>
+  new Date(timestamp).toLocaleTimeString("en-GB", { hour12: false });
 
-  const category = colors[kind] ? kind : "system";
-  const phone = number ? `+${clean(number)}` : undefined;
-
-  const person = [name && clean(name), phone && `(${phone})`]
-    .filter(Boolean)
-    .join(" ");
-
-  let place = "";
-
+async function describePlace(
+  { chat, fromMe, isGroup, number },
+  kind,
+  phone,
+  getGroup,
+) {
   if (isGroup) {
     try {
       const group = await getGroup(chat);
-      place = `in ${clean(group?.subject || chat)}`;
+      return `in ${clean(group?.subject || chat)}`;
     } catch {
-      place = `in ${clean(chat)}`;
+      return `in ${clean(chat)}`;
     }
-  } else if (fromMe) {
-    place = `to ${phone ?? clean(chat)}`;
-  } else if (category === "system" && !number) {
-    place = `in ${clean(chat)}`;
   }
 
-  const stubName = proto.WebMessageInfo.StubType?.[stub];
+  if (fromMe) return `to ${phone ?? clean(chat)}`;
+  if (kind === "system" && !number) return `in ${clean(chat)}`;
+  return "";
+}
 
-  const body = text
-    ? clean(text)
-    : `[${stubName ?? type?.replace(/Message$/, "") ?? "empty"}]`;
+function formatBody({ text, type, stub }) {
+  if (!text) {
+    const stubName = proto.WebMessageInfo.StubType?.[stub];
+    return style.meta(
+      `[${stubName ?? type?.replace(/Message$/, "") ?? "empty"}]`,
+    );
+  }
 
-  const output = [
-    styleText(["bold", colors[category]], category.toUpperCase().padEnd(7)),
-    styleText("bold", fromMe ? "You" : person || "unknown"),
-    place && styleText("yellow", place),
-    styleText("gray", ">"),
-    body,
+  const body = clean(text);
+  if (!body.startsWith(config.prefix)) return style.text(body);
+
+  const [command, ...rest] = body.split(" ");
+  return [style.command(` ${command} `), style.text(rest.join(" "))]
+    .filter(Boolean)
+    .join(" ");
+}
+
+export async function logMessage(message, getGroup) {
+  const { fromMe, kind, name, number, timestamp } = message;
+
+  const category = BADGES[kind] ? kind : "system";
+  const phone = number ? `+${clean(number)}` : undefined;
+  const place = await describePlace(message, category, phone, getGroup);
+
+  const sender = fromMe
+    ? style.self(" You ")
+    : [name && style.name(clean(name)), phone && style.phone(`(${phone})`)]
+        .filter(Boolean)
+        .join(" ") || style.meta("unknown");
+
+  const line = [
+    style.time(` ${formatTime(timestamp)} `),
+    BADGES[category](` ${category.toUpperCase().padEnd(7)} `),
+    sender,
+    place && style.place(place),
+    style.arrow("›"),
+    formatBody(message),
   ]
     .filter(Boolean)
     .join(" ");
 
-  console.log(output);
+  console.log(line);
 }

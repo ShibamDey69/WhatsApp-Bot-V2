@@ -1,32 +1,45 @@
 import { parentPort } from "node:worker_threads";
+import { CommandError } from "./errors.js";
 
 const pending = new Map();
-let seq = 0;
+let requestId = 0;
 
-const remote = (target, statics, path = []) =>
+const createRemote = (target, statics, path = []) =>
   new Proxy(() => {}, {
-    get: (_, k) =>
-      k === "then" || typeof k === "symbol"
-        ? undefined
-        : !path.length && k in statics
-          ? statics[k]
-          : remote(target, statics, [...path, k]),
+    get: (_, key) => {
+      if (key === "then" || typeof key === "symbol") return undefined;
+      if (!path.length && key in statics) return statics[key];
+      return createRemote(target, statics, [...path, key]);
+    },
     apply: (_, __, args) =>
       new Promise((resolve, reject) => {
-        const id = ++seq;
+        const id = ++requestId;
         pending.set(id, { resolve, reject });
         parentPort.postMessage({ type: "call", id, target, path, args });
       }),
   });
 
-async function run({ file, name, userId, sockUser, data, commands, ...ctx }) {
-  const command = [].concat((await import(file)).default).find((c) => c.name === name);
-  const sock = remote("sock", { user: sockUser });
-  const db = remote("db", { data });
-  const reply = (text) => sock.sendMessage(ctx.chat, { text }, { quoted: ctx.message });
+async function runCommand({
+  file,
+  name,
+  userId,
+  sockUser,
+  data,
+  commands,
+  ...context
+}) {
+  const { default: exported } = await import(file);
+  const command = [].concat(exported).find((item) => item.name === name);
+
+  if (!command) throw new Error(`Command "${name}" not found in ${file}`);
+
+  const sock = createRemote("sock", { user: sockUser });
+  const db = createRemote("db", { data });
+  const reply = (text) =>
+    sock.sendMessage(context.chat, { text }, { quoted: context.message });
 
   await command.run({
-    ...ctx,
+    ...context,
     sock,
     db,
     reply,
@@ -35,16 +48,30 @@ async function run({ file, name, userId, sockUser, data, commands, ...ctx }) {
   });
 }
 
-parentPort.on("message", async (m) => {
-  if (m.type === "result") {
-    const p = pending.get(m.id);
-    pending.delete(m.id);
-    return m.ok ? p?.resolve(m.result) : p?.reject(new Error(m.error));
+const describeError = (error) => ({
+  type: "error",
+  expose: error instanceof CommandError,
+  hasCause: Boolean(error?.cause),
+  message: error?.message ?? String(error),
+  detail: [error?.stack ?? String(error), error?.cause?.stack]
+    .filter(Boolean)
+    .join("\nCaused by: "),
+});
+
+parentPort.on("message", async (message) => {
+  if (message.type === "result") {
+    const request = pending.get(message.id);
+    pending.delete(message.id);
+
+    if (message.ok) request?.resolve(message.result);
+    else request?.reject(new Error(message.error));
+    return;
   }
+
   try {
-    await run(m.ctx);
+    await runCommand(message.ctx);
     parentPort.postMessage({ type: "done" });
-  } catch (e) {
-    parentPort.postMessage({ type: "error", error: e?.stack ?? String(e) });
+  } catch (error) {
+    parentPort.postMessage(describeError(error));
   }
 });

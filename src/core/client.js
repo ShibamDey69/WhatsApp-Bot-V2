@@ -8,21 +8,24 @@ import config from "../config.js";
 import logger from "./logger.js";
 
 export async function createClient({ onMessage, onStop }) {
-  
-  const { state, saveCreds } = await useMultiFileAuthState(`${config.authDir}/${config.sessionId}`);
+  const { state, saveCreds } = await useMultiFileAuthState(
+    `${config.authDir}/${config.sessionId}`,
+  );
   const baileysLogger = logger.child(
     { module: "baileys" },
     { level: "silent" },
   );
   const groups = new Map();
+
   const getGroup = async (jid) => {
     if (!groups.has(jid)) groups.set(jid, await sock.groupMetadata(jid));
     return groups.get(jid);
   };
 
   if (!state.creds.account) {
-    if (!config.phoneNumber)
+    if (!config.phoneNumber) {
       throw new Error("Set PHONE_NUMBER in .env to pair this bot");
+    }
     delete state.creds.me;
     delete state.creds.pairingCode;
   }
@@ -31,7 +34,7 @@ export async function createClient({ onMessage, onStop }) {
     auth: {
       creds: state.creds,
       keys: makeCacheableSignalKeyStore(state.keys, baileysLogger),
-    }, 
+    },
     logger: baileysLogger,
     markOnlineOnConnect: false,
     syncFullHistory: false,
@@ -45,7 +48,7 @@ export async function createClient({ onMessage, onStop }) {
       if (delay === false) {
         logger.fatal(
           { statusCode: context.statusCode },
-          "Connection closed permanently!",
+          "Connection closed permanently",
         );
         setImmediate(onStop, 1);
       }
@@ -55,7 +58,7 @@ export async function createClient({ onMessage, onStop }) {
     cachedGroupMetadata: getGroup,
   });
 
-  const pair = async () => {
+  const requestPairing = async () => {
     const code = await sock.requestPairingCode(config.phoneNumber);
     console.log(
       styleText(
@@ -65,24 +68,29 @@ export async function createClient({ onMessage, onStop }) {
     );
   };
 
-  sock.ev.on("creds.update", saveCreds);
+  const invalidateGroup = (id) => groups.delete(id);
 
+  sock.ev.on("creds.update", saveCreds);
   sock.ev.on("groups.update", (updates) =>
-    updates.forEach(({ id }) => groups.delete(id)),
+    updates.forEach(({ id }) => invalidateGroup(id)),
   );
-  sock.ev.on("group-participants.update", ({ id }) => groups.delete(id));
+  sock.ev.on("group-participants.update", ({ id }) => invalidateGroup(id));
 
   sock.ev.on("connection.update", ({ connection, qr }) => {
-    if (qr && !state.creds.me)
-      pair().catch((error) => logger.error({ err: error }, "pairing failed"));
+    if (qr && !state.creds.me) {
+      requestPairing().catch((error) =>
+        logger.error({ err: error }, "pairing failed"),
+      );
+    }
     if (connection === "open") logger.info("connected");
   });
 
   sock.ev.on("messages.upsert", ({ messages, type }) => {
-    // Only `notify` is live. `append` covers the bot's own sends.
+    const live = type === "notify";
+
     for (const message of messages) {
-      onMessage(sock, message, { live: type === "notify", getGroup }).catch(
-        (error) => logger.error({ err: error }, "message failed"),
+      onMessage(sock, message, { live, getGroup }).catch((error) =>
+        logger.error({ err: error }, "message handling failed"),
       );
     }
   });

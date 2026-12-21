@@ -6,16 +6,13 @@ export default {
   description: "List commands",
   cooldown: 10,
   run: ({ commands, reply }) => {
-    /** add help message generation logic here with commands and aliases with descriptions */
-    const helpMessage = [...new Set(commands.values())]
-      .map((cmd) => {
-        const aliases = cmd.aliases
-          ? ` (aliases: ${cmd.aliases.join(", ")})`
-          : "";
-        return `*${config.prefix}${cmd.name}*${aliases} - ${cmd.description}`;
-      })
-      .join("\n");
+    const lines = [...new Set(commands.values())].map((command) => {
+      const aliases = command.aliases?.length
+        ? ` (aliases: ${command.aliases.join(", ")})`
+        : "";
+      return `*${config.prefix}${command.name}*${aliases} - ${command.description}`;
+    });
 
-    reply(`Here are the available commands:\n\n${helpMessage}`);
+    return reply(`Here are the available commands:\n\n${lines.join("\n")}`);
   },
 };

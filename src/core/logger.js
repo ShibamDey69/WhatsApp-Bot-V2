@@ -1,12 +1,15 @@
 import pino from "pino";
+import config from "../config.js";
 
 const logger = pino({
-  level: "info",
+  level: config.logLevel,
   transport: {
     target: "pino-pretty",
     options: {
       colorize: true,
-      translateTime: "HH:MM:ss",
+      translateTime: "SYS:HH:MM:ss",
+      customColors:
+        "info:greenBright,warn:yellowBright,error:redBright,fatal:bgRed,debug:magentaBright,trace:gray",
       ignore: "pid,hostname",
       messageFormat: "{msg}",
     },

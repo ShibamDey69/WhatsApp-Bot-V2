@@ -1,13 +1,14 @@
 import { extractMessageContent } from "baileys";
+import { CommandError } from "../../core/errors.js";
 import { getViewOnce } from "../../core/view-once.js";
 
-const kinds = {
-  imageMessage: (buffer, m) => ({ image: buffer, caption: m.caption }),
-  videoMessage: (buffer, m) => ({ video: buffer, caption: m.caption }),
-  audioMessage: (buffer, m) => ({
+const PAYLOAD_BUILDERS = {
+  imageMessage: (buffer, media) => ({ image: buffer, caption: media.caption }),
+  videoMessage: (buffer, media) => ({ video: buffer, caption: media.caption }),
+  audioMessage: (buffer, media) => ({
     audio: buffer,
-    mimetype: m.mimetype,
-    ptt: m.ptt,
+    mimetype: media.mimetype,
+    ptt: media.ptt,
   }),
 };
 
@@ -16,19 +17,25 @@ export default {
   aliases: ["retrieve", "rv"],
   description: "Retrieve quoted view-once media",
   cooldown: 4,
-  run: async ({ sock, reply, chat, message }) => {
-    const info = extractMessageContent(message.message)?.extendedTextMessage
+  thread: false,
+  run: async ({ sock, chat, message }) => {
+    const context = extractMessageContent(message.message)?.extendedTextMessage
       ?.contextInfo;
-    if (!info?.stanzaId) return reply("Quote a view-once message.");
+    if (!context?.stanzaId) {
+      throw new CommandError("Quote a view-once message.");
+    }
 
-    const saved = getViewOnce(info.stanzaId);
-    if (!saved)
-      return reply(
+    const saved = getViewOnce(context.stanzaId);
+    if (!saved) {
+      throw new CommandError(
         "Not available. The bot must be running when the view-once is sent.",
       );
-    if (!kinds[saved.type]) return reply("Unsupported media type.");
+    }
 
-    await sock.sendMessage(chat, kinds[saved.type](saved.buffer, saved.media), {
+    const buildPayload = PAYLOAD_BUILDERS[saved.type];
+    if (!buildPayload) throw new CommandError("Unsupported media type.");
+
+    await sock.sendMessage(chat, buildPayload(saved.buffer, saved.media), {
       quoted: message,
     });
   },

@@ -1,27 +1,57 @@
 import config from "../config.js";
-import { jidNormalizedUser } from "baileys";
-import { phoneOf, userId } from "../core/access.js";
+import { isOwnerId, userId } from "../core/access.js";
+import { CommandError } from "../core/errors.js";
+import logger from "../core/logger.js";
 import { logMessage } from "../core/message-log.js";
 import { parseMessage } from "../core/message.js";
 import { cacheViewOnce } from "../core/view-once.js";
 import { WorkerPool } from "../core/worker-pool.js";
 
+const DEFAULT_COOLDOWN_SECONDS = 10;
+const WAIT_MESSAGE = "Please wait a meowment...";
+const GENERIC_FAILURE = "Something went wrong. Please try again later.";
+
 const pool = new WorkerPool();
 
-const plain = (commands) => {
-  const seen = new Map();
-  return [...commands].map(([name, c]) => {
-    if (!seen.has(c))
-      seen.set(
-        c,
-        Object.fromEntries(Object.entries(c).filter(([, v]) => typeof v !== "function")),
+const describeCommands = (commands) => {
+  const described = new Map();
+
+  return [...commands].map(([name, command]) => {
+    if (!described.has(command)) {
+      described.set(
+        command,
+        Object.fromEntries(
+          Object.entries(command).filter(
+            ([, value]) => typeof value !== "function",
+          ),
+        ),
       );
-    return [name, seen.get(c)];
+    }
+    return [name, described.get(command)];
   });
 };
 
 export function createMessageHandler({ commands, db }) {
-  const { users, allow, ban } = db.data;
+  const { users, allow, ban, names } = db.data;
+
+  const denialReason = ({ owner, command, chat, id }) => {
+    if (owner) return null;
+    if (ban[chat]) return "This chat is banned from using the bot.";
+    if (ban[id]) return "You are banned from using the bot.";
+    if (!allow[chat] && !allow[id]) {
+      return "You are not permitted to use this bot. Ask the owner for access.";
+    }
+    if (command.owner)
+      return "This command is only available to the bot owner.";
+    return null;
+  };
+
+  const failureReply = (error, command) => {
+    if (error?.cause || !(error instanceof CommandError)) {
+      logger.error({ err: error, command: command.name }, "command failed");
+    }
+    return error instanceof CommandError ? error.message : GENERIC_FAILURE;
+  };
 
   return async (sock, message, { live, getGroup }) => {
     const parsed = parseMessage(message);
@@ -30,40 +60,75 @@ export function createMessageHandler({ commands, db }) {
     const { chat, sender, fromMe, kind, text } = parsed;
     if (!live || kind === "system") return;
 
-    if (allow[chat] && !ban[chat]) cacheViewOnce(sock, message).catch(() => {});
+    if (allow[chat] && !ban[chat]) {
+      cacheViewOnce(sock, message).catch((error) =>
+        logger.debug({ err: error }, "view-once caching failed"),
+      );
+    }
+
     if (!text?.startsWith(config.prefix)) return;
 
-    const [name, ...args] = text
+    const [commandName, ...args] = text
       .slice(config.prefix.length)
       .trim()
       .split(/\s+/);
-    const command = commands.get(name.toLowerCase());
+    const command = commands.get(commandName.toLowerCase());
     if (!command) return;
 
-    const preId = fromMe ? jidNormalizedUser(sock.user.id) : sender;
-    const id = await userId(
-      sock,
-      preId.includes("@lid")
-        ? preId
-        : await sock.signalRepository.lidMapping.getLIDForPN(preId),
-    );
-    const owner =
-      fromMe || config.owners.has(parsed.number ?? (await phoneOf(sock, id)));
-    if (!owner && (ban[chat] || ban[id] || !(allow[chat] || allow[id]))) return;
-    if (command.owner && !owner) return;
+    const reply = (body) =>
+      sock.sendMessage(chat, { text: body }, { quoted: message });
+
+    const id = await userId(sock, fromMe ? sock.user.lid : sender);
+    const owner = fromMe || (await isOwnerId(sock, id, config.owners));
+
+    if (parsed.name && !fromMe && names[id] !== parsed.name) {
+      names[id] = parsed.name;
+      db.save();
+    }
+
+    const denial = denialReason({ owner, command, chat, id });
+    if (denial) {
+      await reply(denial);
+      return;
+    }
 
     const user = (users[id] ??= { uses: 0, lastUsed: 0 });
-    if (Date.now() - user.lastUsed < (command.cooldown ?? 10) * 1000) return;
+    const cooldownMs = (command.cooldown ?? DEFAULT_COOLDOWN_SECONDS) * 1000;
+    const remainingMs = user.lastUsed + cooldownMs - Date.now();
+    if (remainingMs > 0) {
+      await reply(
+        `Please wait ${Math.ceil(remainingMs / 1000)}s before using another command.`,
+      );
+      return;
+    }
+
     user.lastUsed = Date.now();
     user.uses += 1;
     db.save();
 
-    const reply = (body) =>
-      sock.sendMessage(chat, { text: body }, { quoted: message });
-    if (!command.quiet) await reply("Please wait a meowment...");
-    
-    if (command.thread === false)
-      return command.run({
+    try {
+      if (!command.quiet) await reply(WAIT_MESSAGE);
+
+      if (command.thread === false) {
+        await command.run({
+          sock,
+          db,
+          parsed,
+          message,
+          args,
+          chat,
+          sender,
+          owner,
+          user,
+          commands,
+          reply,
+        });
+        return;
+      }
+
+      await pool.run({
+        file: command.file,
+        name: command.name,
         sock,
         db,
         parsed,
@@ -72,26 +137,15 @@ export function createMessageHandler({ commands, db }) {
         chat,
         sender,
         owner,
-        user,
-        commands,
-        reply,
+        commands: describeCommands(commands),
+        userId: id,
+        sockUser: sock.user,
+        data: db.data,
       });
-
-    await pool.run({
-      file: command.file,
-      name: command.name,
-      sock,
-      db,
-      parsed,
-      message,
-      args,
-      chat,
-      sender,
-      owner,
-      commands: plain(commands),
-      userId: id,
-      sockUser: sock.user,
-      data: db.data,
-    });
+    } catch (error) {
+      await reply(failureReply(error, command)).catch((replyError) =>
+        logger.warn({ err: replyError }, "failure reply could not be sent"),
+      );
+    }
   };
 }

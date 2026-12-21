@@ -24,13 +24,13 @@ Default deny. Nobody gets a reply unless they were permitted. Owners (the bot's 
 
 | Command | Does |
 | --- | --- |
-| `!permit` | permit the chat you are in (group or DM), or `@mention` / reply / number / group JID |
+| `!permit` | permit the chat you are in (group or DM), or `@mention` / reply / group JID |
 | `!revoke` | remove permission |
 | `!ban` | block a user or group, wins over any permission |
 | `!unban` | remove a ban (does not permit) |
 | `!acl` | list permitted and banned ids |
 
-A permitted group lets everyone in it use the bot. A permitted user can use it anywhere that is not banned. Unpermitted and banned users get no reply at all.
+A permitted group lets everyone in it use the bot. A permitted user can use it anywhere that is not banned. Unpermitted and banned users, and non-owners calling owner-only commands, get a short reply explaining why the command is unavailable.
 
 ## Music in calls
 

@@ -1,79 +1,111 @@
-import { Worker } from "node:worker_threads";
 import os from "node:os";
+import { Worker } from "node:worker_threads";
+import { CommandError } from "./errors.js";
 
-const ENTRY = new URL("./worker-entry.js", import.meta.url);
+const WORKER_ENTRY = new URL("./worker-entry.js", import.meta.url);
 
-const fix = (v) =>
-  v instanceof Uint8Array && !Buffer.isBuffer(v)
-    ? Buffer.from(v)
-    : v && typeof v === "object"
-      ? Object.assign(v, Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fix(x)])))
-      : v;
+const restoreBuffers = (value) => {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof Uint8Array) return Buffer.from(value);
+
+  if (value && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) {
+      value[key] = restoreBuffers(item);
+    }
+  }
+
+  return value;
+};
+
+const toError = ({ expose, hasCause, message, detail }) => {
+  if (!expose) return new Error(detail);
+  return new CommandError(
+    message,
+    hasCause ? { cause: new Error(detail) } : undefined,
+  );
+};
 
 export class WorkerPool {
-  idle = [];
-  queue = [];
-  count = 0;
+  #idle = [];
+  #queue = [];
+  #count = 0;
+  #size;
 
   constructor(size = Math.max(1, os.availableParallelism() - 1)) {
-    this.size = size;
+    this.#size = size;
   }
 
   run(job) {
     return new Promise((resolve, reject) => {
-      this.queue.push({ job, resolve, reject });
-      this.#next();
+      this.#queue.push({ job, resolve, reject });
+      this.#dispatch();
     });
   }
 
-  #next() {
-    while (this.queue.length) {
-      let worker = this.idle.pop();
+  #dispatch() {
+    while (this.#queue.length) {
+      let worker = this.#idle.pop();
+
       if (!worker) {
-        if (this.count >= this.size) return;
-        worker = new Worker(ENTRY);
-        this.count++;
+        if (this.#count >= this.#size) return;
+        worker = new Worker(WORKER_ENTRY);
+        this.#count++;
       }
-      this.#exec(worker, this.queue.shift());
+
+      this.#execute(worker, this.#queue.shift());
     }
   }
 
-  #exec(worker, { job, resolve, reject }) {
-    const { sock, db, ...ctx } = job;
+  #execute(worker, { job, resolve, reject }) {
+    const { sock, db, ...context } = job;
     const targets = { sock, db };
 
-    const finish = (err) => {
+    const finish = (error) => {
       worker.off("message", onMessage);
-      worker.off("error", onFail);
-      worker.off("exit", onFail);
-      if (err) {
-        this.count--;
+      worker.off("error", onFailure);
+      worker.off("exit", onExit);
+
+      if (error) {
+        this.#count--;
         worker.terminate();
-        reject(err instanceof Error ? err : new Error(String(err)));
+        reject(error);
       } else {
-        this.idle.push(worker);
+        this.#idle.push(worker);
         resolve();
       }
-      this.#next();
+
+      this.#dispatch();
     };
 
-    const onFail = (err) => finish(err ?? new Error("Worker exited"));
+    const onFailure = (error) => finish(error);
+    const onExit = (code) =>
+      finish(new Error(`Worker exited unexpectedly with code ${code}`));
 
-    const onMessage = async (m) => {
-      if (m.type === "done") return finish();
-      if (m.type === "error") return finish(m.error);
+    const onMessage = async (message) => {
+      if (message.type === "done") return finish();
+      if (message.type === "error") return finish(toError(message));
+      if (message.type !== "call") return;
+
       try {
-        const parent = m.path.slice(0, -1).reduce((o, k) => o[k], targets[m.target]);
-        const result = await parent[m.path.at(-1)](...fix(m.args));
-        worker.postMessage({ type: "result", id: m.id, ok: true, result });
-      } catch (e) {
-        worker.postMessage({ type: "result", id: m.id, ok: false, error: e?.message ?? String(e) });
+        const { target, path, args, id } = message;
+        const owner = path
+          .slice(0, -1)
+          .reduce((object, key) => object[key], targets[target]);
+        const result = await owner[path.at(-1)](...restoreBuffers(args));
+        worker.postMessage({ type: "result", id, ok: true, result });
+      } catch (error) {
+        worker.postMessage({
+          type: "result",
+          id: message.id,
+          ok: false,
+          error: error?.message ?? String(error),
+        });
       }
     };
 
     worker.on("message", onMessage);
-    worker.on("error", onFail);
-    worker.on("exit", onFail);
-    worker.postMessage({ type: "job", ctx });
+    worker.on("error", onFailure);
+    worker.on("exit", onExit);
+    worker.postMessage({ type: "job", ctx: context });
   }
 }

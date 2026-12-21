@@ -1,38 +1,56 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import logger from "./logger.js";
 
-// users: usage stats. allow/ban: { [jid]: 1 } for users (LID) and groups (@g.us).
+const SAVE_DELAY_MS = 1500;
+
+async function readData(file) {
+  let content;
+
+  try {
+    content = await readFile(file, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return {};
+    throw error;
+  }
+
+  try {
+    return JSON.parse(content);
+  } catch (error) {
+    throw new Error(`Database file is corrupt: ${file}`, { cause: error });
+  }
+}
+
 export async function openDatabase(file) {
   await mkdir(dirname(file), { recursive: true });
 
-  // A missing file starts empty; a corrupt one throws instead of being overwritten.
-  const data = await readFile(file, "utf8").then(JSON.parse, (error) => {
-    if (error.code === "ENOENT") return {};
-    throw error;
-  });
+  const data = await readData(file);
   data.users ??= {};
   data.allow ??= {};
   data.ban ??= {};
+  data.names ??= {};
 
-  let timer;
-  let queue = Promise.resolve();
+  let timer = null;
+  let writes = Promise.resolve();
 
-  // Writes run one at a time and replace the file atomically.
   const flush = () => {
     clearTimeout(timer);
     timer = null;
-    queue = queue
+    writes = writes
       .catch(() => {})
       .then(async () => {
         await writeFile(`${file}.tmp`, JSON.stringify(data));
         await rename(`${file}.tmp`, file);
       });
-    return queue;
+    return writes;
   };
 
-  // Coalesces bursts of changes into one write.
   const save = () => {
-    timer ??= setTimeout(flush, 1500).unref();
+    timer ??= setTimeout(() => {
+      flush().catch((error) =>
+        logger.error({ err: error }, "database write failed"),
+      );
+    }, SAVE_DELAY_MS).unref();
   };
 
   return { data, save, flush };

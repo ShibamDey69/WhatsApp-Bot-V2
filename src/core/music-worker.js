@@ -2,43 +2,44 @@ import { parentPort } from "node:worker_threads";
 import yts from "yt-search";
 import { yt } from "./yt.js";
 
-const pick = (v) =>
-  v && { videoId: v.videoId, title: v.title, seconds: v.seconds };
+const downloads = new Map();
 
-const pickListed = (v) => ({
-  videoId: v.videoId,
-  title: v.title,
-  seconds: Number(v.seconds ?? v.duration?.seconds) || 0,
-});
-
-const jobs = new Map();
+const summarize = (video) =>
+  video && {
+    videoId: video.videoId,
+    title: video.title,
+    seconds: video.seconds,
+  };
 
 const handlers = {
   async search({ arg }) {
-    const r = await yts(arg);
-    return typeof arg === "string" ? r.videos.map(pick) : pick(r);
+    const result = await yts(arg);
+    return typeof arg === "string"
+      ? result.videos.map(summarize)
+      : summarize(result);
   },
 
   async playlist({ listId }) {
-  const r = await yt.getPlaylist(
-    `https://www.youtube.com/playlist?list=${listId}`,
-  );
-  return {
-    title: r.title,
-    videos: r.entries.map((e) => ({
-      videoId: e.id,
-      title: e.title,
-      seconds: Number(e.durationSec) || 0,
-    })),
-  };
- },
+    const playlist = await yt.getPlaylist(
+      `https://www.youtube.com/playlist?list=${listId}`,
+    );
 
+    return {
+      title: playlist.title,
+      videos: playlist.entries.map((entry) => ({
+        videoId: entry.id,
+        title: entry.title,
+        seconds: Number(entry.durationSec) || 0,
+      })),
+    };
+  },
 
   async download({ id, url, outputDir }) {
-    const ac = new AbortController();
-    jobs.set(id, ac);
+    const controller = new AbortController();
+    downloads.set(id, controller);
+
     try {
-      const r = await yt.download(url, {
+      const result = await yt.download(url, {
         type: "audio",
         audioFormat: "opus",
         outputDir,
@@ -46,20 +47,28 @@ const handlers = {
         overwrite: true,
         embedMetadata: false,
         embedThumbnail: false,
-        signal: ac.signal,
+        signal: controller.signal,
       });
-      return r.path;
+      return result.path;
     } finally {
-      jobs.delete(id);
+      downloads.delete(id);
     }
   },
 };
 
-parentPort.on("message", async (msg) => {
-  if (msg.type === "abort") return jobs.get(msg.id)?.abort();
+parentPort.on("message", async (message) => {
+  if (message.type === "abort") {
+    downloads.get(message.id)?.abort();
+    return;
+  }
+
   try {
-    parentPort.postMessage({ id: msg.id, result: await handlers[msg.type](msg) });
-  } catch (e) {
-    parentPort.postMessage({ id: msg.id, error: String(e?.message ?? e) });
+    const result = await handlers[message.type](message);
+    parentPort.postMessage({ id: message.id, result });
+  } catch (error) {
+    parentPort.postMessage({
+      id: message.id,
+      error: String(error?.message ?? error),
+    });
   }
 });
