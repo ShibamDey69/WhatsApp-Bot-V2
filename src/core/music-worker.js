@@ -41,7 +41,7 @@ const handlers = {
     try {
       const result = await yt.download(url, {
         type: "audio",
-        audioFormat: "opus",
+        audioFormat: "m4a",
         outputDir,
         filename: "a",
         overwrite: true,

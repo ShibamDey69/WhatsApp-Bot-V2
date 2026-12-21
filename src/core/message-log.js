@@ -1,27 +1,28 @@
 import { stripVTControlCharacters } from "node:util";
 import { proto } from "baileys";
-import chalk from "chalk";
+import clc from "cli-color";
 import config from "../config.js";
 
 const MAX_FIELD_LENGTH = 80;
 
 const BADGES = {
-  system: chalk.bgGray.whiteBright.bold,
-  bot: chalk.bgMagentaBright.black.bold,
-  private: chalk.bgGreenBright.black.bold,
-  group: chalk.bgCyanBright.black.bold,
+  system: clc.bgRed.whiteBright.bold,
+  bot: clc.bgMagentaBright.black.bold,
+  private: clc.bgGreenBright.black.bold,
+  group: clc.bgCyanBright.black.bold,
 };
 
 const style = {
-  time: chalk.bgBlackBright.whiteBright,
-  self: chalk.bgBlueBright.whiteBright.bold,
-  name: chalk.magentaBright.bold,
-  phone: chalk.blueBright,
-  place: chalk.yellowBright.bold,
-  arrow: chalk.gray,
-  command: chalk.bgMagenta.whiteBright.bold,
-  text: chalk.whiteBright,
-  meta: chalk.italic.gray,
+  time: clc.bgBlue.whiteBright.bold,
+  self: clc.bgWhiteBright.black.bold,
+  name: clc.magentaBright.bold,
+  phone: clc.blueBright,
+  place: clc.yellowBright.bold,
+  arrow: clc.greenBright.bold,
+  command: clc.bgMagenta.whiteBright.bold,
+  args: clc.greenBright,
+  text: clc.whiteBright,
+  meta: clc.blueBright.italic,
 };
 
 const clean = (value, maxLength = MAX_FIELD_LENGTH) => {
@@ -67,7 +68,7 @@ function formatBody({ text, type, stub }) {
   if (!body.startsWith(config.prefix)) return style.text(body);
 
   const [command, ...rest] = body.split(" ");
-  return [style.command(` ${command} `), style.text(rest.join(" "))]
+  return [style.command(` ${command} `), style.args(rest.join(" "))]
     .filter(Boolean)
     .join(" ");
 }

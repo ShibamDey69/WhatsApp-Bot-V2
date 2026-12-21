@@ -1,20 +1,22 @@
 import { styleText } from "node:util";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import makeWASocket, {
   defaultReconnectPolicy,
   makeCacheableSignalKeyStore,
-  useMultiFileAuthState,
+  useSqliteAuthState,
 } from "baileys";
 import config from "../config.js";
 import logger from "./logger.js";
 
+mkdirSync(config.authDir, { recursive: true });
+
+const authPath = join(config.authDir, `${config.sessionId}.db`);
+
 export async function createClient({ onMessage, onStop }) {
-  const { state, saveCreds } = await useMultiFileAuthState(
-    `${config.authDir}/${config.sessionId}`,
-  );
-  const baileysLogger = logger.child(
-    { module: "baileys" },
-    { level: "silent" },
-  );
+  const { state, saveCreds } = await useSqliteAuthState({ dbPath: authPath });
+
+  const baileysLogger = logger.child({ module: "baileys" }, { level: "silent" });
   const groups = new Map();
 
   const getGroup = async (jid) => {
@@ -59,7 +61,7 @@ export async function createClient({ onMessage, onStop }) {
   });
 
   const requestPairing = async () => {
-    const code = await sock.requestPairingCode(config.phoneNumber);
+    const code = await sock.requestPairingCode(config.phoneNumber, "LOVENEKO");
     console.log(
       styleText(
         ["bold", "black", "bgGreen"],
