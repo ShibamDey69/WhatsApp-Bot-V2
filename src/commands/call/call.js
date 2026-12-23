@@ -57,8 +57,8 @@ export default [
   voiceCommand({
     name: "skip",
     aliases: ["next"],
-    description: "Skip the current song",
-    action: ({ chat }) => skip(chat),
+    description: `Skip songs. Use ${config.prefix}skip [number]`,
+    action: ({ args, chat }) => skip(chat, args[0]),
   }),
   voiceCommand({
     name: "queue",

@@ -1,20 +1,29 @@
+import { spawn } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { Worker } from "node:worker_threads";
 import { isJidGroup } from "baileys";
 import config from "../config.js";
 import { jidUser } from "./access.js";
 import { formatDuration } from "./format.js";
 import logger from "./logger.js";
-
 const TEMP_DIR = join(tmpdir(), "wa-bot-music");
 const CALL_ANSWER_TIMEOUT_MS = 90_000;
 const DOWNLOAD_ATTEMPTS = 3;
 const SKIP_DELAY_MS = 1_500;
 const PLAYBACK_GRACE_SECONDS = 20;
-const QUEUE_PREVIEW_LIMIT = 10;
-
+const QUEUE_PREVIEW_LIMIT = 150;
+const REJOIN_DELAY_MS = 3_000;
+const REJOIN_ATTEMPTS = 3;
+const REJOIN_GIVE_UP_MS = 5 * 60_000;
+const REWIND_SECONDS = 3;
+const RECONNECTING = "Reconnecting to the call, try again in a moment.";
+const FILLER_CHUNK = Buffer.alloc(3200);
+for (let i = 0; i < FILLER_CHUNK.length; i += 2) {
+  FILLER_CHUNK.writeInt16LE(Math.round(Math.random() * 120 - 60), i);
+}
 const NOTHING_PLAYING = "Nothing is playing here.";
 const LOOP_MODES = {
   off: "off",
@@ -31,30 +40,25 @@ const LOOP_MESSAGES = {
   track: "Looping the current track.",
   queue: "Looping the whole queue.",
 };
-
 const sessions = new Map();
 const pendingRequests = new Map();
-
 let voip;
 let callManager;
+let managerSocket;
 let socket;
 let musicWorker;
 let trackCounter = 0;
 let requestCounter = 0;
-
 const isActive = (session) => sessions.get(session.chat) === session;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 const trackLabel = (track) =>
   track.seconds
     ? `${track.title} (${formatDuration(track.seconds)})`
     : track.title;
-
 const failureReason = (track) =>
   track.tooLong
     ? `Skipped (too long): ${track.title}`
     : `Couldn't download: ${track.title}`;
-
 function say(session, text) {
   socket
     .sendMessage(session.chat, { text })
@@ -62,19 +66,16 @@ function say(session, text) {
       logger.warn({ err: error, chat: session.chat }, "call message failed"),
     );
 }
-
 function notifyFailure(session, track) {
   if (track.notified) return;
   track.notified = true;
   say(session, failureReason(track));
 }
-
 function rejectPending(error) {
   for (const request of pendingRequests.values()) request.reject(error);
   pendingRequests.clear();
   musicWorker = null;
 }
-
 function getMusicWorker() {
   if (musicWorker) return musicWorker;
   musicWorker = new Worker(new URL("./music-worker.js", import.meta.url));
@@ -90,7 +91,6 @@ function getMusicWorker() {
   musicWorker.on("exit", () => rejectPending(new Error("Music worker exited")));
   return musicWorker;
 }
-
 function request(type, payload, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error("aborted"));
@@ -113,14 +113,82 @@ function request(type, payload, signal) {
     worker.postMessage({ type, id, ...payload });
   });
 }
-
 async function loadEngine(sock) {
   socket = sock;
-  if (callManager) return;
-  await rm(TEMP_DIR, { recursive: true, force: true });
-  await import("node-datachannel");
-  voip = await import("baileys-voip");
-  callManager = voip.createCallManager(socket);
+  if (!voip) {
+    await rm(TEMP_DIR, { recursive: true, force: true });
+    await import("node-datachannel");
+    voip = await import("baileys-voip");
+  }
+  if (managerSocket === sock) return;
+  // A new socket needs a new call manager.
+  const old = callManager;
+  for (const session of sessions.values()) {
+    if (session.call) suspend(session);
+  }
+  managerSocket = sock;
+  callManager = voip.createCallManager(sock);
+  await old
+    ?.destroy()
+    .catch((error) => logger.warn({ err: error }, "old call manager cleanup"));
+}
+
+/** Freezes a session whose connection dropped. The queue and position are kept. */
+function suspend(session) {
+  const track = session.current;
+  if (!session.suspended && track && !session.loading && !session.paused) {
+    const played = (Date.now() - track.startedAt) / 1000;
+    track.offset = Math.max(0, track.offset + played - REWIND_SECONDS);
+  }
+  clearTimeout(track?.timer);
+  clearTimeout(session.idleTimer);
+  session.idleTimer = null;
+  session.suspended = true;
+  session.ready = false;
+  session.call = null; // makes the old call's and player's events stale
+  session.decoder?.kill();
+  session.player?.stop();
+  session.giveUpTimer ??= setTimeout(
+    () => endSession(session, "Couldn't reconnect to the call."),
+    REJOIN_GIVE_UP_MS,
+  );
+}
+
+async function rejoin(session) {
+  await sleep(REJOIN_DELAY_MS);
+  if (!isActive(session) || !session.suspended || session.call) return;
+  if (session.rejoining) return;
+  session.rejoining = true;
+  try {
+    await openCall(session);
+  } finally {
+    session.rejoining = false;
+  }
+  // Dropped again, or the attempt failed.
+  if (isActive(session) && session.suspended && !session.call) rejoin(session);
+}
+
+/** Call this every time a socket reaches connection "open". */
+export async function reconnected(sock) {
+  if (!voip) return; // no call was ever started
+  await loadEngine(sock);
+  for (const session of sessions.values()) {
+    if (session.suspended) rejoin(session);
+  }
+}
+
+async function restore(session) {
+  const track = session.current;
+  if (track.skipped) return advance(session, track);
+  if (session.loading === track) return; // advance() is still downloading it
+  const path = await track.file;
+  if (!isActive(session) || session.suspended || session.current !== track) {
+    return;
+  }
+  if (!path) return advance(session, track);
+  if (session.paused) playFiller(session);
+  else playTrack(session, track, path);
+  syncIdleTimer(session);
 }
 
 const createTrack = (video) => ({
@@ -131,13 +199,11 @@ const createTrack = (video) => ({
   seconds: video.seconds,
   controller: new AbortController(),
 });
-
-function armTrackTimer(session, track, delayMs) {
+function armTrackTimer(session, track) {
   clearTimeout(track.timer);
-  track.deadline = Date.now() + delayMs;
-  track.timer = setTimeout(() => advance(session, track), delayMs);
+  const seconds = track.seconds - track.offset + PLAYBACK_GRACE_SECONDS;
+  track.timer = setTimeout(() => advance(session, track), seconds * 1000);
 }
-
 async function findTracks(query) {
   const fitsLimit = (seconds) => seconds > 0 && seconds <= config.maxTrackSec;
   const videoId = query.match(/(?:v=|youtu\.be\/|shorts\/)([\w-]{11})/)?.[1];
@@ -158,7 +224,6 @@ async function findTracks(query) {
     list: video && fitsLimit(video.seconds) ? [createTrack(video)] : [],
   };
 }
-
 async function downloadTrack(track) {
   const { signal } = track.controller;
   if (!track.seconds) {
@@ -194,7 +259,6 @@ async function downloadTrack(track) {
   }
   return null;
 }
-
 function prefetch(session) {
   const track = session.queue[0];
   if (!track || track.file) return;
@@ -209,7 +273,6 @@ function prefetch(session) {
     prefetch(session);
   });
 }
-
 function discardTrack(track) {
   clearTimeout(track.timer);
   track.controller.abort();
@@ -227,8 +290,8 @@ function discardTrack(track) {
       logger.warn({ err: error, directory }, "track cleanup failed"),
     );
 }
-
 function syncIdleTimer(session) {
+  if (session.suspended) return;
   const self = new Set(
     [socket.user?.id, socket.user?.lid].filter(Boolean).map(jidUser),
   );
@@ -238,13 +301,13 @@ function syncIdleTimer(session) {
           jidUser(participant?.jid ?? participant),
         ).filter((user) => !self.has(user)).length
       : 1;
-  const idle = !listeners || !session.current;
+  const idle = !listeners || !session.current || session.paused;
   if (idle && !session.idleTimer) {
     session.idleTimer = setTimeout(
       () =>
         endSession(
           session,
-          "Left the call: nobody listening or nothing queued for 2 minutes.",
+          "Left the call: nothing playing or nobody listening for 2 minutes.",
         ),
       config.idleMs,
     );
@@ -253,7 +316,6 @@ function syncIdleTimer(session) {
     session.idleTimer = null;
   }
 }
-
 function retireTrack(session, track) {
   if (track.played && session.loop === "queue") {
     clearTimeout(track.timer);
@@ -265,9 +327,42 @@ function retireTrack(session, track) {
     discardTrack(track);
   }
 }
-
+function playRaw(session, stream) {
+  session.player.play(
+    voip.createAudioResource(stream, { inputType: voip.StreamType.Raw }),
+  );
+}
+function playFiller(session) {
+  const chunks = Math.ceil(config.idleMs / 100) + 100;
+  try {
+    playRaw(
+      session,
+      Readable.from(Array(chunks).fill(FILLER_CHUNK), { objectMode: false }),
+    );
+  } catch (error) {
+    logger.warn({ err: error }, "couldn't play filler audio");
+  }
+}
+function decode(session, path, offset) {
+  const decoder = spawn(
+    process.env.FFMPEG_PATH ?? "ffmpeg",
+    /* prettier-ignore */ ["-loglevel", "error", "-ss", String(offset), "-i", path,               "-f", "s16le", "-ar", "16000", "-ac", "1", "pipe:1"],
+    { stdio: ["ignore", "pipe", "ignore"] },
+  );
+  decoder.on("error", (error) => decoder.stdout.destroy(error));
+  session.decoder = decoder;
+  return decoder.stdout;
+}
+function playTrack(session, track, path) {
+  session.decoder?.kill();
+  if (track.offset) playRaw(session, decode(session, path, track.offset));
+  else session.player.play(voip.createAudioResource(path));
+  track.startedAt = Date.now();
+  armTrackTimer(session, track);
+}
 async function advance(session, previous) {
-  if (!isActive(session) || session.current !== previous) return;
+  if (!isActive(session) || session.suspended) return;
+  if (session.current !== previous) return;
   session.paused = false;
   const replay = Boolean(
     previous?.played && !previous.skipped && session.loop === "track",
@@ -278,29 +373,41 @@ async function advance(session, previous) {
     track = previous;
   } else {
     if (previous) retireTrack(session, previous);
+    session.queue.push(...(session.rotate ?? []));
+    session.rotate = null;
     track = session.queue.shift() ?? null;
   }
   session.current = track;
+  session.loading = track;
   syncIdleTimer(session);
   if (!track) {
+    session.loading = null;
+    playFiller(session);
     say(session, `Queue finished. Add more with ${config.prefix}play.`);
     return;
   }
   track.file ??= downloadTrack(track);
   prefetch(session);
+  const pending = Symbol();
+  if ((await Promise.race([track.file, pending])) === pending) {
+    if (!isActive(session) || session.current !== track) return;
+    playFiller(session);
+    say(session, `Downloading *${track.title}*...`);
+  }
   const path = await track.file;
   if (!isActive(session) || session.current !== track) return;
   if (!path) {
     notifyFailure(session, track);
     return advance(session, track);
   }
-  session.player.play(voip.createAudioResource(path));
-  armTrackTimer(
-    session,
-    track,
-    (track.seconds + PLAYBACK_GRACE_SECONDS) * 1000,
-  );
+  track.offset = 0;
   track.played = true;
+  if (session.suspended) {
+    session.loading = null; // restore() starts it after rejoining
+    return;
+  }
+  if (!session.paused) playTrack(session, track, path);
+  session.loading = null;
   if (!replay) {
     say(
       session,
@@ -308,45 +415,95 @@ async function advance(session, previous) {
     );
   }
 }
-
 async function openCall(session) {
+  const manager = callManager;
+  let call;
+  const stale = () => session.call !== call;
   try {
     const { CallStatus, AudioPlayerStatus, createAudioPlayer, entersState } =
       voip;
-    session.call = isJidGroup(session.chat)
-      ? await callManager.placeGroupCall(session.chat)
-      : await callManager.place(session.chat);
-    session.player = createAudioPlayer();
-    session.call.on("stateChange", (_, to) => {
-      if (to.status === CallStatus.Ended) {
-        endSession(session, "The call ended.");
+    if (isJidGroup(session.chat)) {
+      // A link call can be rejoined after a reconnect, with members still in it.
+      if (!session.link) {
+        session.link = (await manager.createCallLink("audio")).url;
+        say(session, `Tap to join the music call:\n${session.link}`);
       }
+      call = await manager.joinCallLink(session.link);
+    } else {
+      call = await manager.place(session.chat);
+    }
+    if (!isActive(session) || manager !== callManager) {
+      await call.hangup();
+      return;
+    }
+    session.call = call;
+    const player = createAudioPlayer();
+    session.player = player;
+    call.on("stateChange", (_, to) => {
+      if (stale() || to.status !== CallStatus.Ended) return;
+      const { by = "unknown", reason, detail } = to.endReason ?? {};
+      const why = [by, reason, detail].filter(Boolean).join(", ");
+      logger.warn(`call ended: ${why}`);
+      if (by === "connection") suspend(session);
+      else endSession(session, `The call ended (${why}).`);
     });
-    session.call.on("error", (error) =>
-      endSession(session, "Call error.", error),
-    );
+    call.on("error", (error) => {
+      if (!stale()) endSession(session, "Call error.", error);
+    });
     for (const event of [
       "participantJoin",
       "participantLeave",
       "rosterUpdate",
     ]) {
-      session.call.on(event, () => syncIdleTimer(session));
+      call.on(event, () => {
+        if (!stale()) syncIdleTimer(session);
+      });
     }
-    session.player.on("stateChange", (_, to) => {
-      if (to.status === AudioPlayerStatus.Idle) {
+    const next = () => {
+      if (stale()) return;
+      if (session.current && !session.loading && !session.paused) {
         advance(session, session.current);
       }
+    };
+    player.on("stateChange", (_, to) => {
+      if (to.status === AudioPlayerStatus.Idle) next();
     });
-    session.player.on("error", (error) => {
+    player.on("error", (error) => {
       logger.warn({ err: error }, "audio player error");
-      advance(session, session.current);
+      next();
     });
     syncIdleTimer(session);
-    await entersState(session.call, CallStatus.Active, CALL_ANSWER_TIMEOUT_MS);
-    session.call.subscribe(session.player);
+    const joinTimeout = isJidGroup(session.chat)
+      ? config.idleMs
+      : CALL_ANSWER_TIMEOUT_MS;
+    await entersState(call, CallStatus.Active, joinTimeout);
+    if (!isActive(session) || stale()) return;
+    call.subscribe(player);
+    const resuming = session.suspended;
+    session.suspended = false;
     session.ready = true;
-    await advance(session, null);
+    session.attempts = 0;
+    clearTimeout(session.giveUpTimer);
+    session.giveUpTimer = null;
+    syncIdleTimer(session);
+    if (resuming && session.current) await restore(session);
+    else await advance(session, null);
   } catch (error) {
+    // Stale: the session ended or the connection dropped while we were waiting.
+    if (!isActive(session) || manager !== callManager) return;
+    if (call && stale()) return;
+    // Joined the link, but nobody else was there.
+    if (call && isJidGroup(session.chat)) {
+      endSession(session, "Left the call: nobody joined for 2 minutes.");
+      return;
+    }
+    session.attempts = (session.attempts ?? 0) + 1;
+    if (session.suspended && session.attempts < REJOIN_ATTEMPTS) {
+      logger.warn({ err: error }, "rejoin failed, retrying");
+      session.call = null;
+      await call?.hangup().catch(() => {});
+      return;
+    }
     endSession(session, "Couldn't start the call.", error);
   }
 }
@@ -355,6 +512,8 @@ async function endSession(session, text, error) {
   if (!isActive(session)) return;
   sessions.delete(session.chat);
   clearTimeout(session.idleTimer);
+  clearTimeout(session.giveUpTimer);
+  session.decoder?.kill();
   if (error) logger.error({ err: error }, "voice call failed");
   for (const track of [session.current, ...session.queue]) {
     if (track) discardTrack(track);
@@ -367,10 +526,10 @@ async function endSession(session, text, error) {
   }
   if (text) say(session, text);
 }
-
 async function startFirstTrack(session) {
   while (session.queue.length) {
     const track = session.queue[0];
+    say(session, `Downloading *${track.title}*...`);
     track.file ??= downloadTrack(track);
     if (await track.file) return { track };
     session.queue.shift();
@@ -380,7 +539,6 @@ async function startFirstTrack(session) {
   }
   return {};
 }
-
 export async function play(sock, chat, query, requestedBy) {
   let session = sessions.get(chat);
   if (!session && sessions.size >= config.maxCalls) {
@@ -448,7 +606,9 @@ export async function play(sock, chat, query, requestedBy) {
     openCall(session);
     const remaining = session.queue.length - 1;
     return [
-      `Calling this ${isJidGroup(chat) ? "group" : "chat"}. Join the call to listen.`,
+      isJidGroup(chat)
+        ? "Join with the call link to listen."
+        : "Calling this chat. Answer to listen.",
       trackLabel(first),
       name && remaining > 0 ? `+${remaining} more from *${name}*` : null,
       skipped > 0 ? `(${skipped} not added, queue limit)` : null,
@@ -462,50 +622,59 @@ export async function play(sock, chat, query, requestedBy) {
   const limitNote = skipped > 0 ? `, ${skipped} not added (queue limit)` : "";
   return `Queued ${added.length} tracks from *${name}* (#${firstPosition}-#${session.queue.length})${limitNote}`;
 }
-
-export function skip(chat) {
+export function skip(chat, argument) {
   const session = sessions.get(chat);
   const track = session?.current;
   if (!track) return NOTHING_PLAYING;
+  if (session.suspended) return RECONNECTING;
+  const count = argument === undefined ? 1 : Number(argument);
+  if (!Number.isInteger(count) || count < 1) {
+    return `Use: ${config.prefix}skip [number]`;
+  }
+  if (track.skipped) return "Already skipping, try again in a moment.";
+  const extra = session.queue.splice(0, count - 1);
+  if (session.loop === "queue") session.rotate = extra;
+  else extra.forEach(discardTrack);
   track.skipped = true;
   session.player?.stop();
   setTimeout(() => advance(session, track), SKIP_DELAY_MS);
-  return `Skipped *${track.title}*`;
+  return extra.length
+    ? `Skipped ${extra.length + 1} songs.`
+    : `Skipped *${track.title}*`;
 }
-
 export function pause(chat) {
   const session = sessions.get(chat);
   const track = session?.current;
   if (!track) return NOTHING_PLAYING;
+  if (session.suspended) return RECONNECTING;
   if (session.paused) return "Already paused.";
-  if (typeof session.player?.pause !== "function") {
-    return "Pause isn't supported by this voice engine.";
-  }
-  session.player.pause();
   session.paused = true;
-  clearTimeout(track.timer);
-  track.remainingMs = Math.max(0, (track.deadline ?? Date.now()) - Date.now());
+  if (!session.loading) {
+    track.offset += (Date.now() - track.startedAt) / 1000;
+    clearTimeout(track.timer);
+    playFiller(session);
+    session.decoder?.kill();
+  }
+  syncIdleTimer(session);
   return `Paused *${track.title}*`;
 }
-
-export function resume(chat) {
+export async function resume(chat) {
   const session = sessions.get(chat);
   const track = session?.current;
   if (!track) return NOTHING_PLAYING;
+  if (session.suspended) return RECONNECTING;
   if (!session.paused) return "Not paused.";
-  if (typeof session.player?.unpause !== "function") {
-    return "Resume isn't supported by this voice engine.";
+  if (!session.loading) {
+    const path = await track.file;
+    if (session.current !== track || !session.paused || !isActive(session)) {
+      return null;
+    }
+    playTrack(session, track, path);
   }
-  session.player.unpause();
   session.paused = false;
-  armTrackTimer(
-    session,
-    track,
-    track.remainingMs ?? (track.seconds + PLAYBACK_GRACE_SECONDS) * 1000,
-  );
+  syncIdleTimer(session);
   return `Resumed *${track.title}*`;
 }
-
 export function loop(chat, argument) {
   const session = sessions.get(chat);
   if (!session) return NOTHING_PLAYING;
@@ -518,14 +687,12 @@ export function loop(chat, argument) {
   session.loop = mode;
   return LOOP_MESSAGES[mode];
 }
-
 export function stop(chat) {
   const session = sessions.get(chat);
   if (!session) return NOTHING_PLAYING;
   endSession(session, "Stopped. Left the call.");
   return null;
 }
-
 export function queue(chat) {
   const session = sessions.get(chat);
   if (!session) return NOTHING_PLAYING;
@@ -550,6 +717,5 @@ export function queue(chat) {
     .filter(Boolean)
     .join("\n");
 }
-
 export const shutdown = () =>
   Promise.all([...sessions.values()].map((session) => endSession(session)));

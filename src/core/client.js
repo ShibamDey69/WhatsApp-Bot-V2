@@ -8,6 +8,7 @@ import makeWASocket, {
 } from "baileys";
 import config from "../config.js";
 import logger from "./logger.js";
+import { reconnected } from "./voice.js";
 
 mkdirSync(config.authDir, { recursive: true });
 
@@ -84,7 +85,10 @@ export async function createClient({ onMessage, onStop }) {
         logger.error({ err: error }, "pairing failed"),
       );
     }
-    if (connection === "open") logger.info("connected");
+    if (connection === "open") {
+	 reconnected(sock).catch((err) => logger.error({ err }, "call rejoin failed"));
+         logger.info("connected");
+    }
   });
 
   sock.ev.on("messages.upsert", ({ messages, type }) => {
