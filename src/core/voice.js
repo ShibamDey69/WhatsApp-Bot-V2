@@ -355,8 +355,15 @@ function decode(session, path, offset) {
 }
 function playTrack(session, track, path) {
   session.decoder?.kill();
-  if (track.offset) playRaw(session, decode(session, path, track.offset));
-  else session.player.play(voip.createAudioResource(path));
+  const resource = track.offset
+    ? voip.createAudioResource(decode(session, path, track.offset), {
+        inputType: voip.StreamType.Raw,
+        inlineVolume: true,
+      })
+    : voip.createAudioResource(path, { inlineVolume: true });
+  resource.volume.setVolume((session.volume ?? 100) / 100);
+  session.resource = resource;
+  session.player.play(resource);
   track.startedAt = Date.now();
   armTrackTimer(session, track);
 }
@@ -674,6 +681,18 @@ export async function resume(chat) {
   session.paused = false;
   syncIdleTimer(session);
   return `Resumed *${track.title}*`;
+}
+export function volume(chat, argument) {
+  const session = sessions.get(chat);
+  if (!session) return NOTHING_PLAYING;
+  if (argument === undefined) return `Volume: ${session.volume ?? 100}%`;
+  const level = Number(String(argument).replace("%", ""));
+  if (!Number.isInteger(level) || level < 0 || level > 200) {
+    return `Use: ${config.prefix}volume [0-200]`;
+  }
+  session.volume = level;
+  session.resource?.volume.setVolume(level / 100);
+  return `Volume set to ${level}%`;
 }
 export function loop(chat, argument) {
   const session = sessions.get(chat);

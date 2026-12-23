@@ -8,6 +8,7 @@ import {
   resume,
   skip,
   stop,
+  volume
 } from "../../core/voice.js";
 
 const voiceCommand = ({ cooldown = 2, action, ...definition }) => ({
@@ -71,5 +72,11 @@ export default [
     aliases: ["leave"],
     description: "Stop the music and leave the call",
     action: ({ chat }) => stop(chat),
+  }),
+  voiceCommand({
+    name: "volume",
+    aliases: ["v", "vl"],
+    description: "Show what's playing and the queue",
+    action: ({ args, chat }) => volume(chat,args[0]),
   }),
 ];
