@@ -78,6 +78,13 @@ export function openJsonBackend({ dbFile }) {
           return true;
         },
 
+        async refundTrial(id, key) {
+          const trials = users[id]?.trials;
+          if (!trials?.[key]) return;
+          trials[key] -= 1;
+          save();
+        },
+
         async count() {
           return Object.keys(users).length;
         },

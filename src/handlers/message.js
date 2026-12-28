@@ -75,6 +75,8 @@ export function createMessageHandler({ commands, db }) {
     const id = await userId(sock, fromMe ? sock.user.lid : sender);
     const owner = fromMe || (await isOwnerId(sock, id, config.owners));
 
+    let refund;
+
     try {
       if (parsed.name && !fromMe) {
         const currentName = await db.users.name(id);
@@ -108,10 +110,11 @@ export function createMessageHandler({ commands, db }) {
 
       if (command.premium && !owner) {
         const gate = await premiumGate(db, { id, command });
-        if (gate) {
-          await reply(gate);
+        if (gate.denial) {
+          await reply(gate.denial);
           return;
         }
+        refund = gate.refund;
       }
 
       if (!command.quiet) await reply(WAIT_MESSAGE);
@@ -146,11 +149,15 @@ export function createMessageHandler({ commands, db }) {
         sender,
         owner,
         commands: describeCommands(commands),
-        userId: id,
+        id,
+        user,
         sockUser: sock.user,
         data: db.data,
       });
     } catch (error) {
+      await refund?.().catch((refundError) =>
+        logger.warn({ err: refundError }, "trial could not be refunded"),
+      );
       await reply(failureReply(error, command)).catch((replyError) =>
         logger.warn({ err: replyError }, "failure reply could not be sent"),
       );

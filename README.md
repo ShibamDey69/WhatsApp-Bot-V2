@@ -61,9 +61,11 @@ Commands marked `premium: true` are only for premium subscribers. Every permitte
 | Command | Does |
 | --- | --- |
 | `!plan` | see your subscription status and remaining free trials |
-| `!premium @user [days]` | owner: grant premium (mention, reply, or number; default 30 days, `0` = lifetime) |
+| `!premium @user [days]` | owner: grant or extend premium (mention, reply, or number; default 30 days, `0` = lifetime) |
 | `!unpremium @user` | owner: revoke premium |
 | `!premiums` | owner: list premium users and expiry |
+
+A trial is only used up when the command succeeds.
 
 Premium is stored per user in the database (`premium` key), alongside the access lists.
 
@@ -79,6 +81,12 @@ Premium is stored per user in the database (`premium` key), alongside the access
 
 The business model: you pay the AI provider per request, and charge your users for `!premium` access.
 
+
+## Downloads
+
+| Command | Does |
+| --- | --- |
+| `!igdl <url>` | Instagram / Facebook photos and videos (aliases `ig`, `instagram`, `fbdl`, `fb`), via snapsave.app |
 
 ## Music in calls
 

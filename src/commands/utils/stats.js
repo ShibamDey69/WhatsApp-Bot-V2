@@ -2,8 +2,8 @@ export default {
   name: "stats",
   description: "Show your command usage",
   cooldown: 60,
-  run: async ({ db, userId, reply }) => {
-    const user = await db.users.get(userId);
+  run: async ({ db, id, reply }) => {
+    const user = await db.users.get(id);
     await reply(`Commands used: ${user?.uses ?? 0}`);
   },
 };

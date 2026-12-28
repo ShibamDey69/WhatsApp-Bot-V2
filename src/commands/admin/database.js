@@ -1,10 +1,13 @@
-import { userId } from "../../core/access.js";
+import { resolveUser } from "../../core/access.js";
 import { CommandError } from "../../core/errors.js";
-import { isPremium } from "../../core/premium.js";
+import {
+  isPremium,
+  premiumLabel,
+  trialCommands,
+} from "../../core/premium.js";
 import config from "../../config.js";
 
 const PAGE_SIZE = 10;
-const DAY_MS = 86_400_000;
 const FALLBACK_USER_NAME = "User";
 
 const relative = (timestamp) => {
@@ -16,30 +19,13 @@ const relative = (timestamp) => {
   return `${Math.round(seconds / 86400)}d ago`;
 };
 
-const premiumLabel = (premium, id) => {
-  if (!isPremium(premium, id)) return "none";
-  const { expires } = premium[id];
-  return expires
-    ? `${Math.ceil((expires - Date.now()) / DAY_MS)} days left`
-    : "lifetime";
-};
-
 const trialsLabel = (user, commands) =>
-  [...new Set(commands.values())]
-    .filter((command) => command.premium && command.trial > 0)
+  trialCommands(commands)
     .map(
       (command) =>
         `${command.name} ${user?.trials?.[command.name] ?? 0}/${command.trial}`,
     )
     .join(", ") || "none";
-
-async function resolveUser(sock, { args, mentions, quoted, chat }) {
-  const number = args.find((value) => /^\d{6,}$/.test(value));
-  const jid =
-    mentions[0] ?? quoted ?? (number && `${number}@s.whatsapp.net`) ?? chat;
-  
-  return userId(sock, jid);
-}
 
 export default {
   name: "database",
@@ -53,12 +39,15 @@ export default {
     const [sub] = args;
 
     if (sub === "user") {
-      const id = await resolveUser(sock, { ...parsed, args, chat });
+      const number = args
+        .map((value) => value.replace(/^\+/, ""))
+        .find((value) => /^\d{7,15}$/.test(value));
+      const id = await resolveUser(sock, { ...parsed, number, chat });
       const user = await db.users.get(id);
 
       if (!user) {
         throw new CommandError(
-          `No record for ${user.name ?? FALLBACK_USER_NAME}.`,
+          `No record for ${id}.`,
         );
       }
 

@@ -156,6 +156,16 @@ export async function openSqliteBackend({ dbFile }) {
           return true;
         },
 
+        async refundTrial(id, key) {
+          const user = toUser(selectUser.get(id));
+          const used = user?.trials?.[key] ?? 0;
+          if (!used) return;
+          setTrials.run(
+            JSON.stringify({ ...user.trials, [key]: used - 1 }),
+            id,
+          );
+        },
+
         async count() {
           return countUsers.get().count;
         },

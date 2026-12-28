@@ -1,7 +1,19 @@
 import config from "../../config.js";
-import { isPremium } from "../../core/premium.js";
+import {
+  isPremium,
+  premiumLabel,
+  trialCommands,
+} from "../../core/premium.js";
 
-const DAY_MS = 86_400_000;
+const trialLines = (commands, user) => [
+  "*Free trials*",
+  ...trialCommands(commands).map((command) => {
+    const left = Math.max(command.trial - (user.trials?.[command.name] ?? 0), 0);
+    return `${config.prefix}${command.name}: ${left} of ${command.trial} left`;
+  }),
+  "",
+  "Ask the owner for premium to unlock everything.",
+];
 
 export default {
   name: "plan",
@@ -10,35 +22,19 @@ export default {
   thread: false,
   cooldown: 5,
   run: async ({ id, user, owner, commands, db, reply }) => {
-    const plan = db.data.premium[id];
     const premium = isPremium(db.data.premium, id);
-    if (plan && !premium) db.save();
+    db.save();
 
     const status = owner
       ? "Owner — everything unlocked"
       : premium
-        ? plan.expires
-          ? `Premium — ${Math.ceil((plan.expires - Date.now()) / DAY_MS)} days left`
-          : "Premium — lifetime"
+        ? `Premium — ${premiumLabel(db.data.premium, id)}`
         : "Free";
 
     const body =
       owner || premium
         ? "All premium features are unlimited for you."
-        : [
-            "*Free trials*",
-            ...[...new Set(commands.values())]
-              .filter((command) => command.premium && command.trial > 0)
-              .map(
-                (command) =>
-                  `${config.prefix}${command.name}: ${Math.max(
-                    command.trial - (user.trials?.[command.name] ?? 0),
-                    0,
-                  )} of ${command.trial} left`,
-              ),
-            "",
-            "Ask the owner for premium to unlock everything.",
-          ].join("\n");
+        : trialLines(commands, user).join("\n");
 
     await reply(`*Your plan:* ${status}\n\n${body}`);
   },

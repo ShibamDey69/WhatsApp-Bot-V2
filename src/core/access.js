@@ -13,6 +13,12 @@ export async function userId(sock, jid) {
   return lid ?? normalized;
 }
 
+export async function resolveUser(sock, { mentions, number, quoted, chat }) {
+  const jid =
+    mentions[0] ?? (number && `${number}@s.whatsapp.net`) ?? quoted ?? chat;
+  return userId(sock, jid);
+}
+
 const ownerLids = new Map();
 
 async function ownerLid(sock, number) {

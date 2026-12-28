@@ -116,13 +116,19 @@ export async function openMongoBackend({ mongoUrl, mongoDb }, mongodbModule) {
         },
 
         async bumpTrial(id, key, limit) {
-          const user = toUser(
-            await users.findOne({ _id: id }, { projection: { trials: 1 } }),
+          if (limit <= 0) return false;
+          const { modifiedCount } = await users.updateOne(
+            { _id: id, [`trials.${key}`]: { $not: { $gte: limit } } },
+            { $inc: { [`trials.${key}`]: 1 } },
           );
-          const used = user?.trials?.[key] ?? 0;
-          if (used >= limit) return false;
-          await users.updateOne({ _id: id }, { $inc: { [`trials.${key}`]: 1 } });
-          return true;
+          return modifiedCount === 1;
+        },
+
+        async refundTrial(id, key) {
+          await users.updateOne(
+            { _id: id, [`trials.${key}`]: { $gt: 0 } },
+            { $inc: { [`trials.${key}`]: -1 } },
+          );
         },
 
         async count() {
