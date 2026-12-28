@@ -1,24 +1,11 @@
 import { userId } from "../../core/access.js";
+import { displayName, idByName, nameArgs } from "../../core/names.js";
 
-const FALLBACK_USER_NAME = "user";
-const FALLBACK_GROUP_NAME = "group";
-
-async function resolveTarget(sock, { args, mentions, quoted, chat }) {
-  const groupJid = args.find((value) => value.endsWith("@g.us"));
-  return userId(sock, mentions[0] ?? quoted ?? groupJid ?? chat);
-}
-
-async function displayName(sock, db, id) {
-  if (!id.endsWith("@g.us")) {
-    return `*${(await db.users.name(id)) ?? FALLBACK_USER_NAME}*`;
-  }
-
-  try {
-    const { subject } = await sock.groupMetadata(id);
-    return `*${subject || FALLBACK_GROUP_NAME}*`;
-  } catch {
-    return `*${FALLBACK_GROUP_NAME}*`;
-  }
+async function resolveTarget(sock, db, { args, mentions, quoted, chat }) {
+  const name = !mentions.length && nameArgs(args).join(" ");
+  return name
+    ? idByName(sock, db, name)
+    : userId(sock, mentions[0] ?? quoted ?? chat);
 }
 
 const accessCommand = ({ name, aliases, description, label, apply }) => ({
@@ -30,16 +17,17 @@ const accessCommand = ({ name, aliases, description, label, apply }) => ({
   thread: false,
   cooldown: 0,
   run: async ({ sock, parsed, args, chat, db, reply }) => {
-    const id = await resolveTarget(sock, { ...parsed, args, chat });
-    apply(db.data, id);
-    db.save();
-    await reply(`${label}: ${await displayName(sock, db, id)}`);
+    const id = await resolveTarget(sock, db, { ...parsed, args, chat });
+    await apply(db.access, id);
+    await reply(`${label}: *${await displayName(sock, db, id)}*`);
   },
 });
 
-const listEntries = async (sock, db, entries) => {
+const listEntries = async (sock, db, entries, status) => {
   const names = await Promise.all(
-    Object.keys(entries).map((id) => displayName(sock, db, id)),
+    entries
+      .filter((entry) => entry.status === status)
+      .map(async ({ id }) => `*${await displayName(sock, db, id)}*`),
   );
   return names.join("\n") || "none";
 };
@@ -49,50 +37,42 @@ export default [
     name: "permit",
     aliases: ["allow"],
     description:
-      "let a user or group use the bot (mention, reply, group JID, or run in the chat)",
+      "let a user or group use the bot (mention, reply, name, or run in the chat)",
     label: "Permitted",
-    apply: ({ allow, ban }, id) => {
-      allow[id] = 1;
-      delete ban[id];
-    },
+    apply: (access, id) => access.set(id, "allowed"),
   }),
   accessCommand({
     name: "revoke",
     aliases: ["unallow"],
     description: "remove a user's or group's permission",
     label: "Revoked",
-    apply: ({ allow }, id) => {
-      delete allow[id];
+    apply: async (access, id) => {
+      if ((await access.get(id)) === "allowed") await access.remove(id);
     },
   }),
   accessCommand({
     name: "ban",
     description: "block a user or group, even if permitted",
     label: "Banned",
-    apply: ({ allow, ban }, id) => {
-      ban[id] = 1;
-      delete allow[id];
-    },
+    apply: (access, id) => access.set(id, "banned"),
   }),
   accessCommand({
     name: "unban",
     description: "remove a ban (does not permit)",
     label: "Unbanned",
-    apply: ({ allow, ban }, id) => {
-      allow[id] = 1;
-      delete ban[id];
-    },
+    apply: (access, id) => access.set(id, "allowed"),
   }),
   {
     name: "acl",
-    description: "Owner only: list permitted and banned ids",
+    description: "Owner only: list permitted and banned users and groups",
     owner: true,
     quiet: true,
     thread: false,
     cooldown: 0,
     run: async ({ sock, db, reply }) => {
-      const permitted = await listEntries(sock, db, db.data.allow);
-      const banned = await listEntries(sock, db, db.data.ban);
+      const entries = await db.access.list();
+      const permitted = await listEntries(sock, db, entries, "allowed");
+      const banned = await listEntries(sock, db, entries, "banned");
       await reply(`*Permitted*\n${permitted}\n\n*Banned*\n${banned}`);
     },
   },

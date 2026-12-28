@@ -7,7 +7,6 @@ import {
   isLidUser,
   isPnUser,
 } from "baileys";
-import { jidUser } from "./access.js";
 
 const toMillis = (timestamp) => {
   const seconds =
@@ -26,9 +25,7 @@ export function parseMessage({
 }) {
   const {
     remoteJid: chat,
-    remoteJidAlt,
     participant,
-    participantAlt,
     fromMe,
   } = key;
 
@@ -36,9 +33,6 @@ export function parseMessage({
   const type = getContentType(content);
   const isGroup = isJidGroup(chat);
   const sender = isGroup ? participant : chat;
-  const phoneJid = (
-    isGroup ? [participant, participantAlt] : [chat, remoteJidAlt]
-  ).find((jid) => isPnUser(jid));
   const isConversation =
     isGroup || isPnUser(chat) || isLidUser(chat) || isBotJid(chat);
 
@@ -68,6 +62,5 @@ export function parseMessage({
     text,
     mentions: context?.mentionedJid ?? [],
     quoted: context?.participant,
-    number: phoneJid && jidUser(phoneJid),
   };
 }

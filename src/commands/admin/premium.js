@@ -1,40 +1,31 @@
 import config from "../../config.js";
-import { resolveUser } from "../../core/access.js";
+import { userId } from "../../core/access.js";
 import { CommandError } from "../../core/errors.js";
+import { displayName, idByName, nameArgs } from "../../core/names.js";
 import {
+  activePlans,
   daysText,
   grantPremium,
-  isPremium,
-  premiumLabel,
+  planLabel,
   revokePremium,
 } from "../../core/premium.js";
 
 const DEFAULT_DAYS = 30;
-const FALLBACK_USER_NAME = "user";
 
-const parseArgs = (args, usage) => {
-  let number;
-  let days;
+// "!premium Asha Rao 90" -> name "Asha Rao", days 90
+const parseArgs = (args, mentions, usage) => {
+  const words = nameArgs(args);
+  const days = /^\d{1,5}$/.test(words.at(-1) ?? "")
+    ? Number(words.pop())
+    : undefined;
+  const name = words.join(" ") || undefined;
 
-  for (const arg of args) {
-    if (arg.startsWith("@")) continue;
-
-    if (number === undefined && /^\+?\d{7,15}$/.test(arg)) {
-      number = arg.replace("+", "");
-    } else if (days === undefined && /^\d{1,5}$/.test(arg)) {
-      days = Number(arg);
-    } else {
-      throw new CommandError(
-        `Usage: ${config.prefix}${usage}\nWrite numbers with country code and no spaces.`,
-      );
-    }
+  if (name && mentions.length) {
+    throw new CommandError(`Usage: ${config.prefix}${usage}`);
   }
 
-  return { number, days };
+  return { name, days };
 };
-
-const displayName = async (db, id) =>
-  `*${(await db.users.name(id)) ?? FALLBACK_USER_NAME}*`;
 
 const premiumCommand = ({ name, description, usage, apply }) => ({
   name,
@@ -44,17 +35,20 @@ const premiumCommand = ({ name, description, usage, apply }) => ({
   thread: false,
   cooldown: 0,
   run: async ({ sock, db, parsed, args, chat, reply }) => {
-    const { number, days } = parseArgs(args, usage);
-    const id = await resolveUser(sock, { ...parsed, number, chat });
+    const { mentions, quoted } = parsed;
+    const target = parseArgs(args, mentions, usage);
+    const id = target.name
+      ? await idByName(sock, db, target.name)
+      : await userId(sock, mentions[0] ?? quoted ?? chat);
+
     if (id.endsWith("@g.us")) {
       throw new CommandError(
-        "Mention a user, reply to their message, or give their number.",
+        "Mention a user, reply to their message, or give their name.",
       );
     }
 
-    const result = apply(db.data.premium, id, days);
-    db.save();
-    await reply(result(await displayName(db, id)));
+    const result = await apply(db, id, target.days);
+    await reply(result(`*${await displayName(sock, db, id)}*`));
   },
 });
 
@@ -62,21 +56,20 @@ export default [
   premiumCommand({
     name: "premium",
     description:
-      "grant or extend premium (mention, reply, or number) [days] (default 30, 0 = lifetime)",
-    usage: "premium <@user | number> [days]",
-    apply: (premium, id, days = DEFAULT_DAYS) => {
-      grantPremium(premium, id, days);
+      "grant or extend premium (mention, reply, or name) [days] (default 30, 0 = lifetime)",
+    usage: "premium <@user | name> [days]",
+    apply: async (db, id, days = DEFAULT_DAYS) => {
+      const total = planLabel(await grantPremium(db, id, days));
       const added = days ? daysText(days) : "lifetime";
-      const total = premiumLabel(premium, id);
       return (name) => `Premium granted to ${name}: *${added}* (now ${total})`;
     },
   }),
   premiumCommand({
     name: "unpremium",
     description: "revoke a user's premium",
-    usage: "unpremium <@user | number>",
-    apply: (premium, id) => {
-      const had = revokePremium(premium, id);
+    usage: "unpremium <@user | name>",
+    apply: async (db, id) => {
+      const had = await revokePremium(db, id);
       return (name) =>
         had
           ? `Premium removed from ${name}.`
@@ -91,18 +84,14 @@ export default [
     quiet: true,
     thread: false,
     cooldown: 0,
-    run: async ({ db, reply }) => {
-      const ids = Object.keys(db.data.premium).filter((id) =>
-        isPremium(db.data.premium, id),
-      );
+    run: async ({ sock, db, reply }) => {
       const lines = await Promise.all(
-        ids.map(
-          async (id) =>
-            `${await displayName(db, id)} — ${premiumLabel(db.data.premium, id)}`,
+        (await activePlans(db)).map(
+          async (plan) =>
+            `*${await displayName(sock, db, plan.id)}* — ${planLabel(plan)}`,
         ),
       );
 
-      db.save();
       await reply(`*Premium users*\n${lines.join("\n") || "none"}`);
     },
   },

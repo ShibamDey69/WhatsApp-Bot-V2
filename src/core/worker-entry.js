@@ -19,14 +19,14 @@ const createRemote = (target, statics, path = []) =>
       }),
   });
 
-async function runCommand({ file, name, sockUser, data, commands, ...context }) {
+async function runCommand({ file, name, sockUser, commands, ...context }) {
   const { default: exported } = await import(file);
   const command = [].concat(exported).find((item) => item.name === name);
 
   if (!command) throw new Error(`Command "${name}" not found in ${file}`);
 
   const sock = createRemote("sock", { user: sockUser });
-  const db = createRemote("db", { data });
+  const db = createRemote("db", {});
   const reply = (text) =>
     sock.sendMessage(context.chat, { text }, { quoted: context.message });
 

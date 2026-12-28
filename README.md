@@ -20,22 +20,27 @@ src/
 
 ## Database
 
-Pick the backend with `DB_DRIVER` — `json`, `sqlite`, or `mongodb`. The small curated collections (`allow`, `ban`, `premium`) always live in memory with debounced writes. The per-user records (`uses`, `lastUsed`, `trials`, `name`) live per driver — for `sqlite` and `mongodb` every lookup is a query and users are never loaded into memory:
+Pick the backend with `DB_DRIVER` — `sqlite` (default), `json`, or `mongodb`. All three expose the same `users`, `access` and `premium` interface (`src/core/database/`).
 
-| Driver | Settings | Users storage |
-| --- | --- | --- |
-| `json` (default) | `DB_FILE` | in the same file, one object per user |
-| `sqlite` | `DB_FILE` (extension becomes `.sqlite`) | a `users` table — every read/write is a prepared-statement query. Uses `bun:sqlite` on Bun and `node:sqlite` on Node, picked at runtime. Node 23.4+, or Node 22.5+ with `--experimental-sqlite` |
-| `mongodb` | `MONGO_URL`, `MONGO_DB` | a `users` collection — `findOne`/`findOneAndUpdate`/`countDocuments` queries, never a full load. Needs MongoDB 5.0+ (user ids contain dots). The `mongodb` driver is imported only when selected |
+| Data | SQLite | MongoDB | JSON |
+| --- | --- | --- | --- |
+| Users (name, uses, last used, created) | `users` table | `users` collection | `users` |
+| Free trials used | `trials` table | inside each user | inside each user |
+| Premium plans | `premium` table | `premium` collection | `premium` |
+| Permitted / banned | `access` table | `access` collection | `access` |
 
-Older databases that kept `names` as a separate map are migrated into the user records on first load.
+SQLite and JSON use `DB_FILE` (SQLite swaps the extension for `.sqlite`); MongoDB uses `MONGO_URL` and `MONGO_DB` (5.0+).
+
+Older databases are migrated on first start. SQLite and JSON keep a `.v1.bak` copy next to the database; MongoDB renames the old `state` collection to `state_v1_<timestamp>`.
+
+Commands that take a name match it exactly (ignoring case) against the WhatsApp names the bot has seen, and group subjects. If nothing or more than one matches, mention or reply instead.
 
 Owners can inspect the database from WhatsApp:
 
 | Command | Does |
 | --- | --- |
 | `!db` | summary: driver, user/premium/allowed/banned counts |
-| `!db user <mention/reply/number>` | one user's full record (uses, last used, premium, trials, access) |
+| `!db user <mention/reply/name>` | one user's full record (uses, last used, premium, trials, access) |
 | `!db users [page]` | all users, 10 per message, most recently used first |
 
 Run under Bun? `bun install` after adding the dependency keeps `bun.lock` in sync with `package-lock.json`.
@@ -46,11 +51,11 @@ Default deny. Nobody gets a reply unless they were permitted. Owners (the bot's 
 
 | Command | Does |
 | --- | --- |
-| `!permit` | permit the chat you are in (group or DM), or `@mention` / reply / group JID |
+| `!permit` | permit the chat you are in (group or DM), or `@mention` / reply / name |
 | `!revoke` | remove permission |
 | `!ban` | block a user or group, wins over any permission |
 | `!unban` | remove a ban (does not permit) |
-| `!acl` | list permitted and banned ids |
+| `!acl` | list permitted and banned users and groups |
 
 A permitted group lets everyone in it use the bot. A permitted user can use it anywhere that is not banned. Unpermitted and banned users, and non-owners calling owner-only commands, get a short reply explaining why the command is unavailable.
 
@@ -61,13 +66,13 @@ Commands marked `premium: true` are only for premium subscribers. Every permitte
 | Command | Does |
 | --- | --- |
 | `!plan` | see your subscription status and remaining free trials |
-| `!premium @user [days]` | owner: grant or extend premium (mention, reply, or number; default 30 days, `0` = lifetime) |
+| `!premium @user [days]` | owner: grant or extend premium (mention, reply, or name; default 30 days, `0` = lifetime) |
 | `!unpremium @user` | owner: revoke premium |
 | `!premiums` | owner: list premium users and expiry |
 
 A trial is only used up when the command succeeds.
 
-Premium is stored per user in the database (`premium` key), alongside the access lists.
+Premium is stored in the `premium` table (or collection).
 
 ### AI assistant (premium)
 

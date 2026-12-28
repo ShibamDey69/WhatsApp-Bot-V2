@@ -32,13 +32,13 @@ const describeCommands = (commands) => {
 };
 
 export function createMessageHandler({ commands, db }) {
-  const { allow, ban } = db.data;
-
-  const denialReason = ({ owner, command, chat, id }) => {
+  const denialReason = async ({ owner, command, chat, id }) => {
     if (owner) return null;
-    if (ban[chat]) return "This chat is banned from using the bot.";
-    if (ban[id]) return "You are banned from using the bot.";
-    if (!allow[chat] && !allow[id]) {
+    const chatStatus = await db.access.get(chat);
+    const userStatus = await db.access.get(id);
+    if (chatStatus === "banned") return "This chat is banned from using the bot.";
+    if (userStatus === "banned") return "You are banned from using the bot.";
+    if (chatStatus !== "allowed" && userStatus !== "allowed") {
       return "You are not permitted to use this bot. Ask the owner for access.";
     }
     if (command.owner)
@@ -55,7 +55,9 @@ export function createMessageHandler({ commands, db }) {
 
   return async (sock, message, { live, getGroup }) => {
     const parsed = parseMessage(message);
-    await logMessage(parsed, getGroup);
+    await logMessage(parsed, getGroup, async () =>
+      db.users.name(await userId(sock, parsed.chat)),
+    );
 
     const { chat, sender, fromMe, kind, text } = parsed;
     if (!live || kind === "system") return;
@@ -83,7 +85,7 @@ export function createMessageHandler({ commands, db }) {
         if (currentName !== parsed.name) await db.users.setName(id, parsed.name);
       }
 
-      const denial = denialReason({ owner, command, chat, id });
+      const denial = await denialReason({ owner, command, chat, id });
       if (denial) {
         await reply(denial);
         return;
@@ -152,7 +154,6 @@ export function createMessageHandler({ commands, db }) {
         id,
         user,
         sockUser: sock.user,
-        data: db.data,
       });
     } catch (error) {
       await refund?.().catch((refundError) =>

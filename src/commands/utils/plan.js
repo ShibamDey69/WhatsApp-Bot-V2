@@ -1,7 +1,7 @@
 import config from "../../config.js";
 import {
-  isPremium,
-  premiumLabel,
+  activePlan,
+  planLabel,
   trialCommands,
 } from "../../core/premium.js";
 
@@ -22,13 +22,12 @@ export default {
   thread: false,
   cooldown: 5,
   run: async ({ id, user, owner, commands, db, reply }) => {
-    const premium = isPremium(db.data.premium, id);
-    db.save();
+    const premium = await activePlan(db, id);
 
     const status = owner
       ? "Owner — everything unlocked"
       : premium
-        ? `Premium — ${premiumLabel(db.data.premium, id)}`
+        ? `Premium — ${planLabel(premium)}`
         : "Free";
 
     const body =

@@ -1,14 +1,20 @@
-import { resolveUser } from "../../core/access.js";
+import { userId } from "../../core/access.js";
 import { CommandError } from "../../core/errors.js";
 import {
-  isPremium,
-  premiumLabel,
+  displayName,
+  idByName,
+  nameArgs,
+  UNKNOWN_USER,
+} from "../../core/names.js";
+import {
+  activePlan,
+  activePlans,
+  planLabel,
   trialCommands,
 } from "../../core/premium.js";
 import config from "../../config.js";
 
 const PAGE_SIZE = 10;
-const FALLBACK_USER_NAME = "User";
 
 const relative = (timestamp) => {
   if (!timestamp) return "never";
@@ -30,7 +36,7 @@ const trialsLabel = (user, commands) =>
 export default {
   name: "database",
   aliases: ["db"],
-  description: `Owner only: inspect the database — ${config.prefix}db, ${config.prefix}db user <mention>, ${config.prefix}db users [page]`,
+  description: `Owner only: inspect the database — ${config.prefix}db, ${config.prefix}db user <mention | name>, ${config.prefix}db users [page]`,
   owner: true,
   quiet: true,
   thread: false,
@@ -39,38 +45,33 @@ export default {
     const [sub] = args;
 
     if (sub === "user") {
-      const number = args
-        .map((value) => value.replace(/^\+/, ""))
-        .find((value) => /^\d{7,15}$/.test(value));
-      const id = await resolveUser(sock, { ...parsed, number, chat });
+      const { mentions, quoted } = parsed;
+      const name = !mentions.length && nameArgs(args.slice(1)).join(" ");
+      const id = name
+        ? await idByName(sock, db, name)
+        : await userId(sock, mentions[0] ?? quoted ?? chat);
       const user = await db.users.get(id);
 
       if (!user) {
         throw new CommandError(
-          `No record for ${id}.`,
+          `No record for *${await displayName(sock, db, id)}*.`,
         );
       }
 
-      const access = db.data.ban[id]
-        ? "banned"
-        : db.data.allow[id]
-          ? "allowed"
-          : "default";
+      const access = (await db.access.get(id)) ?? "default";
 
       await reply(
         [
           "*User record*",
-          `*Name:* ${user.name ?? FALLBACK_USER_NAME}`,
-          `*ID:* ${id}`,
+          `*Name:* ${user.name ?? UNKNOWN_USER}`,
           `*Uses:* ${user.uses}`,
           `*Last used:* ${relative(user.lastUsed)}`,
-          `*Premium:* ${premiumLabel(db.data.premium, id)}`,
+          `*Premium:* ${planLabel(await activePlan(db, id))}`,
           `*Trials used:* ${trialsLabel(user, commands)}`,
           `*Access:* ${access}`,
         ].join("\n"),
       );
 
-      db.save();
       return;
     }
 
@@ -78,12 +79,13 @@ export default {
       const total = await db.users.count();
       const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
       const page = Math.min(Math.max(Number(args[1]) || 1, 1), pages);
-      const { users } = await db.users.list(page, PAGE_SIZE);
+      const users = await db.users.list(page, PAGE_SIZE);
+      const premium = new Set((await activePlans(db)).map((plan) => plan.id));
 
       const lines = users.map(
         (user, index) =>
-          `${(page - 1) * PAGE_SIZE + index + 1}. *${user.name ?? FALLBACK_USER_NAME}* — ${user.uses} uses, ${relative(user.lastUsed)}${
-            isPremium(db.data.premium, user.id) ? ", ★premium" : ""
+          `${(page - 1) * PAGE_SIZE + index + 1}. *${user.name ?? UNKNOWN_USER}* — ${user.uses} uses, ${relative(user.lastUsed)}${
+            premium.has(user.id) ? ", ★premium" : ""
           }`,
       );
 
@@ -91,28 +93,25 @@ export default {
         `*Users — page ${page}/${pages} (${total} total)*\n${lines.join("\n") || "none"}`,
       );
 
-      db.save();
       return;
     }
 
-    const premiumCount = Object.keys(db.data.premium).filter((id) =>
-      isPremium(db.data.premium, id),
-    ).length;
+    const entries = await db.access.list();
+    const countOf = (status) =>
+      entries.filter((entry) => entry.status === status).length;
 
     await reply(
       [
         "*Database*",
         `*Driver:* ${config.dbDriver}`,
         `*Users:* ${await db.users.count()}`,
-        `*Premium:* ${premiumCount}`,
-        `*Allowed:* ${Object.keys(db.data.allow).length}`,
-        `*Banned:* ${Object.keys(db.data.ban).length}`,
+        `*Premium:* ${(await activePlans(db)).length}`,
+        `*Allowed:* ${countOf("allowed")}`,
+        `*Banned:* ${countOf("banned")}`,
         "",
-        `${config.prefix}db user <mention/reply/number> — one user's record`,
+        `${config.prefix}db user <mention/reply/name> — one user's record`,
         `${config.prefix}db users [page] — all users, ${PAGE_SIZE} per page`,
       ].join("\n"),
     );
-
-    db.save();
   },
 };

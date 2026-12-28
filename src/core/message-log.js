@@ -16,7 +16,6 @@ const style = {
   time: clc.bgBlue.whiteBright.bold,
   self: clc.bgWhiteBright.black.bold,
   name: clc.magentaBright.bold,
-  phone: clc.blueBright,
   place: clc.yellowBright.bold,
   arrow: clc.greenBright.bold,
   command: clc.bgMagenta.whiteBright.bold,
@@ -37,22 +36,19 @@ const formatTime = (timestamp) =>
   new Date(timestamp).toLocaleTimeString("en-GB", { hour12: false });
 
 async function describePlace(
-  { chat, fromMe, isGroup, number },
-  kind,
-  phone,
+  { chat, fromMe, isGroup },
   getGroup,
+  getChatName,
 ) {
-  if (isGroup) {
-    try {
+  try {
+    if (isGroup) {
       const group = await getGroup(chat);
-      return `in ${clean(group?.subject || chat)}`;
-    } catch {
-      return `in ${clean(chat)}`;
+      return `in ${clean(group?.subject || "a group")}`;
     }
+    if (fromMe) return `to ${clean((await getChatName()) ?? "unknown")}`;
+  } catch {
+    return isGroup ? "in a group" : "to unknown";
   }
-
-  if (fromMe) return `to ${phone ?? clean(chat)}`;
-  if (kind === "system" && !number) return `in ${clean(chat)}`;
   return "";
 }
 
@@ -73,18 +69,17 @@ function formatBody({ text, type, stub }) {
     .join(" ");
 }
 
-export async function logMessage(message, getGroup) {
-  const { fromMe, kind, name, number, timestamp } = message;
+export async function logMessage(message, getGroup, getChatName) {
+  const { fromMe, kind, name, timestamp } = message;
 
   const category = BADGES[kind] ? kind : "system";
-  const phone = number ? `+${clean(number)}` : undefined;
-  const place = await describePlace(message, category, phone, getGroup);
+  const place = await describePlace(message, getGroup, getChatName);
 
   const sender = fromMe
     ? style.self(" You ")
-    : [name && style.name(clean(name)), phone && style.phone(`(${phone})`)]
-        .filter(Boolean)
-        .join(" ") || style.meta("unknown");
+    : name
+      ? style.name(clean(name))
+      : style.meta("unknown");
 
   const line = [
     style.time(` ${formatTime(timestamp)} `),

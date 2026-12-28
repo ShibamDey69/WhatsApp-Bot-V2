@@ -1,6 +1,6 @@
 import { createClient } from "./core/client.js";
 import { loadCommands } from "./core/commands.js";
-import { openDatabase } from "./core/database.js";
+import { openDatabase } from "./core/database/index.js";
 import logger from "./core/logger.js";
 import { shutdown as shutdownVoice } from "./core/voice.js";
 import { createMessageHandler } from "./handlers/message.js";
@@ -18,8 +18,7 @@ async function main() {
     const steps = [
       ["voice shutdown", shutdownVoice],
       ["socket close", () => sock.destroy()],
-      ["database flush", () => db.flush()],
-      ["database close", () => db.close?.()],
+      ["database close", () => db.close()],
     ];
 
     for (const [label, step] of steps) {
