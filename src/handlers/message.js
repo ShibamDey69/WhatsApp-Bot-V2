@@ -4,7 +4,7 @@ import { CommandError } from "../core/errors.js";
 import logger from "../core/logger.js";
 import { logMessage } from "../core/message-log.js";
 import { parseMessage } from "../core/message.js";
-import { cacheViewOnce } from "../core/view-once.js";
+import { premiumGate } from "../core/premium.js";
 import { WorkerPool } from "../core/worker-pool.js";
 
 const DEFAULT_COOLDOWN_SECONDS = 10;
@@ -32,7 +32,7 @@ const describeCommands = (commands) => {
 };
 
 export function createMessageHandler({ commands, db }) {
-  const { users, allow, ban, names } = db.data;
+  const { allow, ban } = db.data;
 
   const denialReason = ({ owner, command, chat, id }) => {
     if (owner) return null;
@@ -60,12 +60,6 @@ export function createMessageHandler({ commands, db }) {
     const { chat, sender, fromMe, kind, text } = parsed;
     if (!live || kind === "system") return;
 
-    if (allow[chat] && !ban[chat]) {
-      cacheViewOnce(sock, message).catch((error) =>
-        logger.debug({ err: error }, "view-once caching failed"),
-      );
-    }
-
     if (!text?.startsWith(config.prefix)) return;
 
     const [commandName, ...args] = text
@@ -81,32 +75,45 @@ export function createMessageHandler({ commands, db }) {
     const id = await userId(sock, fromMe ? sock.user.lid : sender);
     const owner = fromMe || (await isOwnerId(sock, id, config.owners));
 
-    if (parsed.name && !fromMe && names[id] !== parsed.name) {
-      names[id] = parsed.name;
-      db.save();
-    }
-
-    const denial = denialReason({ owner, command, chat, id });
-    if (denial) {
-      await reply(denial);
-      return;
-    }
-
-    const user = (users[id] ??= { uses: 0, lastUsed: 0 });
-    const cooldownMs = (command.cooldown ?? DEFAULT_COOLDOWN_SECONDS) * 1000;
-    const remainingMs = user.lastUsed + cooldownMs - Date.now();
-    if (remainingMs > 0) {
-      await reply(
-        `Please wait ${Math.ceil(remainingMs / 1000)}s before using another command.`,
-      );
-      return;
-    }
-
-    user.lastUsed = Date.now();
-    user.uses += 1;
-    db.save();
-
     try {
+      if (parsed.name && !fromMe) {
+        const currentName = await db.users.name(id);
+        if (currentName !== parsed.name) await db.users.setName(id, parsed.name);
+      }
+
+      const denial = denialReason({ owner, command, chat, id });
+      if (denial) {
+        await reply(denial);
+        return;
+      }
+
+      const previous = await db.users.get(id);
+      const cooldownMs = (command.cooldown ?? DEFAULT_COOLDOWN_SECONDS) * 1000;
+      const remainingMs = (previous?.lastUsed ?? 0) + cooldownMs - Date.now();
+      if (remainingMs > 0) {
+        await reply(
+          `Please wait ${Math.ceil(remainingMs / 1000)}s before using another command.`,
+        );
+        return;
+      }
+
+      const user = await db.users.recordUse(id);
+
+      if (command.requireEnv?.some((key) => !config[key])) {
+        await reply(
+          `This command is not configured yet. The owner must set: ${command.requireEnv.join(", ")}.`,
+        );
+        return;
+      }
+
+      if (command.premium && !owner) {
+        const gate = await premiumGate(db, { id, command });
+        if (gate) {
+          await reply(gate);
+          return;
+        }
+      }
+
       if (!command.quiet) await reply(WAIT_MESSAGE);
 
       if (command.thread === false) {
@@ -120,6 +127,7 @@ export function createMessageHandler({ commands, db }) {
           sender,
           owner,
           user,
+          id,
           commands,
           reply,
         });

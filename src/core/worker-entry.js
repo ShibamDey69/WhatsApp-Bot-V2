@@ -19,15 +19,7 @@ const createRemote = (target, statics, path = []) =>
       }),
   });
 
-async function runCommand({
-  file,
-  name,
-  userId,
-  sockUser,
-  data,
-  commands,
-  ...context
-}) {
+async function runCommand({ file, name, sockUser, data, commands, ...context }) {
   const { default: exported } = await import(file);
   const command = [].concat(exported).find((item) => item.name === name);
 
@@ -44,7 +36,6 @@ async function runCommand({
     db,
     reply,
     commands: new Map(commands),
-    user: data.users[userId],
   });
 }
 

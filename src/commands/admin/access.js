@@ -10,7 +10,7 @@ async function resolveTarget(sock, { args, mentions, quoted, chat }) {
 
 async function displayName(sock, db, id) {
   if (!id.endsWith("@g.us")) {
-    return `*${db.data.names[id] ?? FALLBACK_USER_NAME}*`;
+    return `*${(await db.users.name(id)) ?? FALLBACK_USER_NAME}*`;
   }
 
   try {
