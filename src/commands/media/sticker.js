@@ -5,6 +5,7 @@ import {
   downloadMedia,
   extractSound,
   findMedia,
+  removeFile,
 } from "../../core/sticker.js";
 
 const SOUND_FLAGS = new Set(["--sound", "-s"]);
@@ -37,23 +38,36 @@ export default {
     }
 
     const media = await downloadMedia(source);
-    const [sticker, sound] = await Promise.all([
-      buildSticker(media, { author: parsed.name }),
-      withSound ? extractSound(media) : undefined,
-    ]);
+    let soundPath;
 
     try {
-      await sock.sendMessage(
-        chat,
-        sound ? { sticker, sound } : { sticker },
-        { quoted: message },
-      );
-    } catch (error) {
-      // Baileys rejects a sound sticker for chats that can't carry one (channels, bots)
-      if (sound && error?.output?.statusCode === 400) {
-        throw new CommandError(error.message, { cause: error });
+      const [stickerResult, soundResult] = await Promise.allSettled([
+        buildSticker(media, { author: parsed.name }),
+        withSound ? extractSound(media) : undefined,
+      ]);
+      soundPath = soundResult.value;
+
+      for (const result of [stickerResult, soundResult]) {
+        if (result.status === "rejected") throw result.reason;
       }
-      throw error;
+
+      const sticker = stickerResult.value;
+
+      try {
+        await sock.sendMessage(
+          chat,
+          soundPath ? { sticker, sound: { url: soundPath } } : { sticker },
+          { quoted: message },
+        );
+      } catch (error) {
+        // Baileys rejects a sound sticker for chats that can't carry one (channels, bots)
+        if (soundPath && error?.output?.statusCode === 400) {
+          throw new CommandError(error.message, { cause: error });
+        }
+        throw error;
+      }
+    } finally {
+      if (soundPath) await removeFile(soundPath);
     }
   },
 };
