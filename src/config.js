@@ -18,7 +18,7 @@ const {
   AI_BASE_URL = "https://api.openai.com/v1",
   AI_MODEL = "gpt-4o-mini",
   AI_IMAGE_MODEL = "gpt-image-1",
-  STICKER_PACK = "wa-bot",
+  STICKER_PACK = "@ShibamDey69",
   STICKER_AUTHOR = "",
 } = process.env;
 
