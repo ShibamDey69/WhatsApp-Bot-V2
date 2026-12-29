@@ -1,5 +1,5 @@
 import config from "../../config.js";
-import { CommandError } from "../../core/errors.js";
+import { CommandError } from "../../core/utils/errors.js";
 import {
   loop,
   pause,
@@ -9,7 +9,7 @@ import {
   skip,
   stop,
   volume
-} from "../../core/voice.js";
+} from "../../core/voice/voice.js";
 
 const voiceCommand = ({ cooldown = 2, action, ...definition }) => ({
   ...definition,

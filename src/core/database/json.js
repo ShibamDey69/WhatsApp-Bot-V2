@@ -1,6 +1,6 @@
-import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import fs from "fs-extra";
 import { dirname } from "node:path";
-import logger from "../logger.js";
+import logger from "../utils/logger.js";
 
 const SCHEMA_VERSION = 2;
 const SAVE_DELAY_MS = 1500;
@@ -9,7 +9,7 @@ async function readData(file) {
   let content;
 
   try {
-    content = await readFile(file, "utf8");
+    content = await fs.readFile(file, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
@@ -67,11 +67,11 @@ function upgrade({ users = {}, names = {}, allow = {}, ban = {}, premium = {} })
 }
 
 export async function openJsonDatabase({ dbFile }) {
-  await mkdir(dirname(dbFile), { recursive: true });
+  await fs.ensureDir(dirname(dbFile));
 
   const stored = await readData(dbFile);
   const legacy = stored !== null && stored.version !== SCHEMA_VERSION;
-  if (legacy) await copyFile(dbFile, `${dbFile}.v1.bak`);
+  if (legacy) await fs.copyFile(dbFile, `${dbFile}.v1.bak`);
 
   const data = legacy ? upgrade(stored) : (stored ?? emptyData());
 
@@ -84,8 +84,8 @@ export async function openJsonDatabase({ dbFile }) {
     writes = writes
       .catch(() => {})
       .then(async () => {
-        await writeFile(`${dbFile}.tmp`, JSON.stringify(data, null, 2));
-        await rename(`${dbFile}.tmp`, dbFile);
+        await fs.writeFile(`${dbFile}.tmp`, JSON.stringify(data, null, 2));
+        await fs.rename(`${dbFile}.tmp`, dbFile);
       });
     return writes;
   };

@@ -1,12 +1,12 @@
-import { targetId } from "../../core/access.js";
-import { CommandError } from "../../core/errors.js";
-import { displayName, UNKNOWN_USER } from "../../core/names.js";
+import { targetId } from "../../core/users/access.js";
+import { CommandError } from "../../core/utils/errors.js";
+import { displayName, UNKNOWN_USER } from "../../core/users/names.js";
 import {
   activePlan,
   activePlans,
   planLabel,
   trialCommands,
-} from "../../core/premium.js";
+} from "../../core/users/premium.js";
 import config from "../../config.js";
 
 const PAGE_SIZE = 10;

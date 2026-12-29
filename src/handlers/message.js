@@ -1,11 +1,11 @@
 import config from "../config.js";
-import { isOwnerId, userId } from "../core/access.js";
-import { CommandError } from "../core/errors.js";
-import logger from "../core/logger.js";
-import { logMessage } from "../core/message-log.js";
-import { parseMessage } from "../core/message.js";
-import { premiumGate } from "../core/premium.js";
-import { WorkerPool } from "../core/worker-pool.js";
+import { isOwnerId, userId } from "../core/users/access.js";
+import { CommandError } from "../core/utils/errors.js";
+import logger from "../core/utils/logger.js";
+import { logMessage } from "../core/messaging/message-log.js";
+import { parseMessage } from "../core/messaging/message.js";
+import { premiumGate } from "../core/users/premium.js";
+import { WorkerPool } from "../core/bot/worker-pool.js";
 
 const DEFAULT_COOLDOWN_SECONDS = 10;
 const WAIT_MESSAGE = "Please wait a meowment...";
@@ -91,10 +91,13 @@ export function createMessageHandler({ commands, db }) {
         return;
       }
 
+      // A follow-up to something already paid for, such as a move in a game.
+      const continuing = command.continues?.({ chat, id }) ?? false;
+
       const previous = await db.users.get(id);
       const cooldownMs = (command.cooldown ?? DEFAULT_COOLDOWN_SECONDS) * 1000;
       const remainingMs = (previous?.lastUsed ?? 0) + cooldownMs - Date.now();
-      if (remainingMs > 0) {
+      if (!continuing && remainingMs > 0) {
         await reply(
           `Please wait ${Math.ceil(remainingMs / 1000)}s before using another command.`,
         );
@@ -110,7 +113,7 @@ export function createMessageHandler({ commands, db }) {
         return;
       }
 
-      if (command.premium && !owner) {
+      if (command.premium && !owner && !continuing) {
         const gate = await premiumGate(db, { id, command });
         if (gate.denial) {
           await reply(gate.denial);

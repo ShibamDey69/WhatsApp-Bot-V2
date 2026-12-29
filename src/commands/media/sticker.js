@@ -1,12 +1,12 @@
 import config from "../../config.js";
-import { CommandError } from "../../core/errors.js";
+import { CommandError } from "../../core/utils/errors.js";
 import {
   buildSticker,
   downloadMedia,
   extractSound,
   findMedia,
   removeFile,
-} from "../../core/sticker.js";
+} from "../../core/media/sticker.js";
 
 const SOUND_FLAGS = new Set(["--sound", "-s"]);
 

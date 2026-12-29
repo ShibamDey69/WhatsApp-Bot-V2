@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { createWriteStream } from "node:fs";
-import { unlink } from "node:fs/promises";
+import fs from "fs-extra";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import config from "../../config.js";
-import { CommandError } from "../../core/errors.js";
-import { getSocialMedia, isSocialUrl } from "../../core/snapsave.js";
+import { CommandError } from "../../core/utils/errors.js";
+import { getSocialMedia, isSocialUrl } from "../../core/media/snapsave.js";
 
 const MAX_ITEMS = 10;
 const MAX_BYTES = 100 * 1024 * 1024;
@@ -41,7 +40,7 @@ async function sendMedia({ sock, chat, message, link }) {
     await pipeline(
       Readable.fromWeb(response.body),
       limitSize(),
-      createWriteStream(path),
+      fs.createWriteStream(path),
     );
 
     const type = mime.startsWith("image/") ? "image" : "video";
@@ -50,7 +49,7 @@ async function sendMedia({ sock, chat, message, link }) {
     if (error instanceof CommandError) throw error;
     throw new CommandError("Failed to download the media.", { cause: error });
   } finally {
-    await unlink(path).catch(() => {});
+    await fs.remove(path).catch(() => {});
   }
 }
 

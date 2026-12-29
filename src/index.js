@@ -1,8 +1,8 @@
-import { createClient } from "./core/client.js";
-import { loadCommands } from "./core/commands.js";
+import { createClient } from "./core/bot/client.js";
+import { loadCommands } from "./core/bot/commands.js";
 import { openDatabase } from "./core/database/index.js";
-import logger from "./core/logger.js";
-import { shutdown as shutdownVoice } from "./core/voice.js";
+import logger from "./core/utils/logger.js";
+import { shutdown as shutdownVoice } from "./core/voice/voice.js";
 import { createMessageHandler } from "./handlers/message.js";
 
 async function main() {

@@ -1,5 +1,5 @@
-import { targetId } from "../../core/access.js";
-import { displayName } from "../../core/names.js";
+import { targetId } from "../../core/users/access.js";
+import { displayName } from "../../core/users/names.js";
 
 const accessCommand = ({ name, aliases, description, label, apply }) => ({
   name,

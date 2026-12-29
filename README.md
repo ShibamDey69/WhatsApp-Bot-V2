@@ -13,7 +13,15 @@ npm start              # prints the pairing code
 src/
   index.js          startup and shutdown
   config.js         environment settings
-  core/             socket, database (JSON/SQLite/MongoDB), logger, command loader, access, voice calls
+  core/
+    bot/            socket, command loader, worker threads
+    database/       SQLite, JSON and MongoDB drivers
+    games/          game sessions (Akinator)
+    media/          stickers, YouTube and social downloads
+    messaging/      message parsing and console log
+    users/          access, names, premium
+    utils/          errors, logger, formatting
+    voice/          music in calls
   handlers/         incoming message routing
   commands/         one file per command (a file may export an array of related commands)
 ```
@@ -84,6 +92,10 @@ Premium is stored in the `premium` table (or collection).
 
 The business model: you pay the AI provider per request, and charge your users for `!premium` access.
 
+
+### Akinator (premium)
+
+`!aki` starts a game, `!aki <1-5>` answers (yes, no, don't know, probably, probably not), `!aki back` undoes an answer and `!aki stop` ends it. Questions come with **Yes** and **No** buttons and a **More** menu for the other answers, back and stop; a guess is followed by **Play again**. Typed commands still work. Only starting a game uses a free trial (3 per user). A game ends after 5 minutes without a move, on a restart, or after Akinator's first guess. It uses the unofficial [`@aqul/akinator-api`](https://www.npmjs.com/package/@aqul/akinator-api) package, so it can break if akinator.com changes.
 
 ## Downloads and stickers
 

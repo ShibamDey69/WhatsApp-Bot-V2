@@ -1,5 +1,5 @@
 import config from "../../config.js";
-import { CommandError } from "../../core/errors.js";
+import { CommandError } from "../../core/utils/errors.js";
 
 const HISTORY_MESSAGES = 10;
 const MAX_CHATS = 100;

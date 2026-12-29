@@ -3,7 +3,7 @@ import {
   activePlan,
   planLabel,
   trialCommands,
-} from "../../core/premium.js";
+} from "../../core/users/premium.js";
 
 const trialLines = (commands, user) => [
   "*Free trials*",

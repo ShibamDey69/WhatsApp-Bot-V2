@@ -1,7 +1,7 @@
 import yts from "yt-search";
-import { CommandError } from "../../core/errors.js";
-import { formatDuration } from "../../core/format.js";
-import { isYoutubeUrl, sendYoutubeMedia } from "../../core/youtube.js";
+import { CommandError } from "../../core/utils/errors.js";
+import { formatDuration } from "../../core/utils/format.js";
+import { isYoutubeUrl, sendYoutubeMedia } from "../../core/media/youtube.js";
 
 const durationLine = (info) =>
   `*Duration:* ${formatDuration(info.durationSec)} min`;

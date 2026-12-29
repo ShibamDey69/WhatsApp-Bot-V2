@@ -1,13 +1,13 @@
-import { targetId } from "../../core/access.js";
-import { CommandError } from "../../core/errors.js";
-import { displayName } from "../../core/names.js";
+import { targetId } from "../../core/users/access.js";
+import { CommandError } from "../../core/utils/errors.js";
+import { displayName } from "../../core/users/names.js";
 import {
   activePlans,
   daysText,
   grantPremium,
   planLabel,
   revokePremium,
-} from "../../core/premium.js";
+} from "../../core/users/premium.js";
 
 const DEFAULT_DAYS = 30;
 

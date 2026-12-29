@@ -1,5 +1,4 @@
-import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import fs from "fs-extra";
 import { dirname } from "node:path";
 
 const SCHEMA_VERSION = 2;
@@ -147,7 +146,7 @@ function migrate(db, file) {
 
   if (legacy) {
     const backup = `${file}.v1.bak`;
-    if (!existsSync(backup)) db.prepare("VACUUM INTO ?").run(backup);
+    if (!fs.existsSync(backup)) db.prepare("VACUUM INTO ?").run(backup);
   }
 
   db.exec("BEGIN");
@@ -168,7 +167,7 @@ export async function openSqliteDatabase({ dbFile }) {
   const file = sqliteFile(dbFile);
   const DatabaseSync = await loadDriver();
 
-  await mkdir(dirname(file), { recursive: true });
+  await fs.ensureDir(dirname(file));
 
   const db = new DatabaseSync(file);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON");
