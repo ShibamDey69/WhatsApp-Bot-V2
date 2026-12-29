@@ -85,10 +85,11 @@ Premium is stored in the `premium` table (or collection).
 The business model: you pay the AI provider per request, and charge your users for `!premium` access.
 
 
-## Downloads
+## Downloads and stickers
 
 | Command | Does |
 | --- | --- |
+| `!sticker` (`!s`) | image, video or GIF to sticker — send it with the command or reply to it. `--sound` / `-s` on a video also keeps its sound (not possible for images). Needs ffmpeg. Pack and author via `STICKER_PACK` / `STICKER_AUTHOR` |
 | `!igdl <url>` | Instagram / Facebook photos and videos (aliases `ig`, `instagram`, `fbdl`, `fb`), via snapsave.app |
 
 ## Music in calls
