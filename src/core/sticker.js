@@ -21,9 +21,9 @@ const MEDIA_KINDS = {
   stickerMessage: "sticker",
 };
 const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
-// @shibam/sticker-maker keeps the first 6 seconds of a video, so the sound
-// is cut to the same length to stay in sync with the picture.
-const CLIP_SECONDS = 6;
+// @shibam/sticker-maker keeps the first 6 seconds of a video. The sound is cut
+// just under that, because Opus padding makes the file a few ms longer than asked.
+const SOUND_SECONDS = 5.9;
 const STICKER_QUALITY = 20;
 
 // The media sent with the command, or else the media of the message it replies to.
@@ -89,7 +89,12 @@ export async function buildSticker(buffer, { author }) {
 }
 
 // Pulls the audio track out of a video as Ogg Opus, the format WhatsApp plays
-// for sound stickers (max 1 MB and 30 s; this stays far below both). Returns
+// for sound stickers (max 1 MB and 30 s; this stays far below both).
+//
+// Phone videos usually have audio that starts a few ms late (e.g. 0.076 s).
+// A plain encode copies that offset into the Ogg stream, which WhatsApp for
+// Android refuses to play ("Couldn't play sticker sound"). aresample pads the
+// gap with silence so the stream starts at exactly 0 and stays in sync. Returns
 // the path of a uniquely named file, so parallel requests never share one.
 // The caller deletes it with removeFile() once the sticker is sent.
 export async function extractSound(video) {
@@ -103,8 +108,8 @@ export async function extractSound(video) {
       process.env.FFMPEG_PATH ?? "ffmpeg",
       /* prettier-ignore */ [
         "-y", "-loglevel", "error", "-i", input,
-        "-map", "0:a:0", "-vn", "-t", String(CLIP_SECONDS),
-        "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "32k", output,
+        "-map", "0:a:0", "-vn", "-af", "aresample=async=1:first_pts=0",
+        "-t", String(SOUND_SECONDS), "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "32k", output,
       ],
     );
     return output;
