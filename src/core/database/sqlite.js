@@ -12,7 +12,6 @@ const SCHEMA = `
     last_used  INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS users_by_name ON users (name COLLATE NOCASE);
   CREATE INDEX IF NOT EXISTS users_by_last_used ON users (last_used DESC);
 
   CREATE TABLE IF NOT EXISTS trials (
@@ -178,9 +177,6 @@ export async function openSqliteDatabase({ dbFile }) {
   const sql = {
     user: db.prepare("SELECT * FROM users WHERE id = ?"),
     trials: db.prepare("SELECT command, used FROM trials WHERE user_id = ?"),
-    idsByName: db.prepare(
-      "SELECT id FROM users WHERE name = ? COLLATE NOCASE",
-    ),
     addUser: db.prepare(
       "INSERT OR IGNORE INTO users (id, created_at) VALUES (?, ?)",
     ),
@@ -239,7 +235,6 @@ export async function openSqliteDatabase({ dbFile }) {
     users: {
       get: async (id) => toUser(sql.user.get(id)),
       name: async (id) => sql.user.get(id)?.name ?? null,
-      idsByName: async (name) => sql.idsByName.all(name).map((row) => row.id),
       async setName(id, name) {
         sql.setName.run(id, name, Date.now());
       },

@@ -1,11 +1,6 @@
-import { userId } from "../../core/access.js";
+import { targetId } from "../../core/access.js";
 import { CommandError } from "../../core/errors.js";
-import {
-  displayName,
-  idByName,
-  nameArgs,
-  UNKNOWN_USER,
-} from "../../core/names.js";
+import { displayName, UNKNOWN_USER } from "../../core/names.js";
 import {
   activePlan,
   activePlans,
@@ -36,7 +31,7 @@ const trialsLabel = (user, commands) =>
 export default {
   name: "database",
   aliases: ["db"],
-  description: `Owner only: inspect the database — ${config.prefix}db, ${config.prefix}db user <mention | name>, ${config.prefix}db users [page]`,
+  description: `Owner only: inspect the database — ${config.prefix}db, ${config.prefix}db user <mention>, ${config.prefix}db users [page]`,
   owner: true,
   quiet: true,
   thread: false,
@@ -45,11 +40,11 @@ export default {
     const [sub] = args;
 
     if (sub === "user") {
-      const { mentions, quoted } = parsed;
-      const name = !mentions.length && nameArgs(args.slice(1)).join(" ");
-      const id = name
-        ? await idByName(sock, db, name)
-        : await userId(sock, mentions[0] ?? quoted ?? chat);
+      const id = await targetId(
+        sock,
+        { ...parsed, args: args.slice(1), chat },
+        "db user <@user>",
+      );
       const user = await db.users.get(id);
 
       if (!user) {
@@ -109,7 +104,7 @@ export default {
         `*Allowed:* ${countOf("allowed")}`,
         `*Banned:* ${countOf("banned")}`,
         "",
-        `${config.prefix}db user <mention/reply/name> — one user's record`,
+        `${config.prefix}db user <mention/reply> — one user's record`,
         `${config.prefix}db users [page] — all users, ${PAGE_SIZE} per page`,
       ].join("\n"),
     );

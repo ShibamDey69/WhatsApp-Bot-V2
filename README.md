@@ -33,14 +33,12 @@ SQLite and JSON use `DB_FILE` (SQLite swaps the extension for `.sqlite`); MongoD
 
 Older databases are migrated on first start. SQLite and JSON keep a `.v1.bak` copy next to the database; MongoDB renames the old `state` collection to `state_v1_<timestamp>`.
 
-Commands that take a name match it exactly (ignoring case) against the WhatsApp names the bot has seen, and group subjects. If nothing or more than one matches, mention or reply instead.
-
 Owners can inspect the database from WhatsApp:
 
 | Command | Does |
 | --- | --- |
 | `!db` | summary: driver, user/premium/allowed/banned counts |
-| `!db user <mention/reply/name>` | one user's full record (uses, last used, premium, trials, access) |
+| `!db user <mention/reply>` | one user's full record (uses, last used, premium, trials, access) |
 | `!db users [page]` | all users, 10 per message, most recently used first |
 
 Run under Bun? `bun install` after adding the dependency keeps `bun.lock` in sync with `package-lock.json`.
@@ -51,7 +49,7 @@ Default deny. Nobody gets a reply unless they were permitted. Owners (the bot's 
 
 | Command | Does |
 | --- | --- |
-| `!permit` | permit the chat you are in (group or DM), or `@mention` / reply / name |
+| `!permit` | permit the chat you are in (group or DM), or `@mention` / reply |
 | `!revoke` | remove permission |
 | `!ban` | block a user or group, wins over any permission |
 | `!unban` | remove a ban (does not permit) |
@@ -66,7 +64,7 @@ Commands marked `premium: true` are only for premium subscribers. Every permitte
 | Command | Does |
 | --- | --- |
 | `!plan` | see your subscription status and remaining free trials |
-| `!premium @user [days]` | owner: grant or extend premium (mention, reply, or name; default 30 days, `0` = lifetime) |
+| `!premium @user [days]` | owner: grant or extend premium (mention or reply; default 30 days, `0` = lifetime) |
 | `!unpremium @user` | owner: revoke premium |
 | `!premiums` | owner: list premium users and expiry |
 

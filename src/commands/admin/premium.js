@@ -1,7 +1,6 @@
-import config from "../../config.js";
-import { userId } from "../../core/access.js";
+import { targetId } from "../../core/access.js";
 import { CommandError } from "../../core/errors.js";
-import { displayName, idByName, nameArgs } from "../../core/names.js";
+import { displayName } from "../../core/names.js";
 import {
   activePlans,
   daysText,
@@ -12,21 +11,6 @@ import {
 
 const DEFAULT_DAYS = 30;
 
-// "!premium Asha Rao 90" -> name "Asha Rao", days 90
-const parseArgs = (args, mentions, usage) => {
-  const words = nameArgs(args);
-  const days = /^\d{1,5}$/.test(words.at(-1) ?? "")
-    ? Number(words.pop())
-    : undefined;
-  const name = words.join(" ") || undefined;
-
-  if (name && mentions.length) {
-    throw new CommandError(`Usage: ${config.prefix}${usage}`);
-  }
-
-  return { name, days };
-};
-
 const premiumCommand = ({ name, description, usage, apply }) => ({
   name,
   description: `Owner only: ${description}`,
@@ -35,19 +19,19 @@ const premiumCommand = ({ name, description, usage, apply }) => ({
   thread: false,
   cooldown: 0,
   run: async ({ sock, db, parsed, args, chat, reply }) => {
-    const { mentions, quoted } = parsed;
-    const target = parseArgs(args, mentions, usage);
-    const id = target.name
-      ? await idByName(sock, db, target.name)
-      : await userId(sock, mentions[0] ?? quoted ?? chat);
-
+    // A trailing number is the day count: "!premium @user 90"
+    const rest = [...args];
+    const days = /^\d{1,5}$/.test(rest.at(-1) ?? "")
+      ? Number(rest.pop())
+      : undefined;
+    const id = await targetId(sock, { ...parsed, args: rest, chat }, usage);
     if (id.endsWith("@g.us")) {
       throw new CommandError(
-        "Mention a user, reply to their message, or give their name.",
+        "Mention a user, or reply to their message.",
       );
     }
 
-    const result = await apply(db, id, target.days);
+    const result = await apply(db, id, days);
     await reply(result(`*${await displayName(sock, db, id)}*`));
   },
 });
@@ -56,8 +40,8 @@ export default [
   premiumCommand({
     name: "premium",
     description:
-      "grant or extend premium (mention, reply, or name) [days] (default 30, 0 = lifetime)",
-    usage: "premium <@user | name> [days]",
+      "grant or extend premium (mention or reply) [days] (default 30, 0 = lifetime)",
+    usage: "premium <@user> [days]",
     apply: async (db, id, days = DEFAULT_DAYS) => {
       const total = planLabel(await grantPremium(db, id, days));
       const added = days ? daysText(days) : "lifetime";
@@ -67,7 +51,7 @@ export default [
   premiumCommand({
     name: "unpremium",
     description: "revoke a user's premium",
-    usage: "unpremium <@user | name>",
+    usage: "unpremium <@user>",
     apply: async (db, id) => {
       const had = await revokePremium(db, id);
       return (name) =>

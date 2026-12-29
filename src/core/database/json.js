@@ -120,12 +120,6 @@ export async function openJsonDatabase({ dbFile }) {
     users: {
       get: async (id) => toUser(id),
       name: async (id) => users[id]?.name ?? null,
-      async idsByName(name) {
-        const wanted = name.toLowerCase();
-        return Object.keys(users).filter(
-          (id) => users[id].name?.toLowerCase() === wanted,
-        );
-      },
       async setName(id, name) {
         ensureUser(id).name = name;
         save();

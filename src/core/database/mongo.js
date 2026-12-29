@@ -1,5 +1,3 @@
-const NAME_COLLATION = { locale: "en", strength: 2 };
-
 const toUser = (doc) =>
   doc
     ? {
@@ -98,7 +96,6 @@ export async function openMongoDatabase(
   const access = database.collection("access");
   const premium = database.collection("premium");
 
-  await users.createIndex({ name: 1 }, { collation: NAME_COLLATION });
   await users.createIndex({ lastUsed: -1 });
 
   const newUser = () => ({ createdAt: Date.now() });
@@ -112,13 +109,6 @@ export async function openMongoDatabase(
           { projection: { name: 1 } },
         );
         return doc?.name ?? null;
-      },
-      async idsByName(name) {
-        const docs = await users
-          .find({ name }, { projection: { _id: 1 } })
-          .collation(NAME_COLLATION)
-          .toArray();
-        return docs.map((doc) => doc._id);
       },
       async setName(id, name) {
         await users.updateOne(

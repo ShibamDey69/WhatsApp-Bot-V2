@@ -13,7 +13,7 @@ const DRIVERS = {
 /**
  * Every driver returns the same asynchronous interface:
  *
- *   users    get, name, idsByName, setName, recordUse, bumpTrial, refundTrial, count, list
+ *   users    get, name, setName, recordUse, bumpTrial, refundTrial, count, list
  *   access   get, set, remove, list       status is "allowed" or "banned"
  *   premium  get, set, remove, list       plan is { expiresAt, grantedAt }, expiresAt 0 = lifetime
  *   close

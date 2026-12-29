@@ -1,12 +1,5 @@
-import { userId } from "../../core/access.js";
-import { displayName, idByName, nameArgs } from "../../core/names.js";
-
-async function resolveTarget(sock, db, { args, mentions, quoted, chat }) {
-  const name = !mentions.length && nameArgs(args).join(" ");
-  return name
-    ? idByName(sock, db, name)
-    : userId(sock, mentions[0] ?? quoted ?? chat);
-}
+import { targetId } from "../../core/access.js";
+import { displayName } from "../../core/names.js";
 
 const accessCommand = ({ name, aliases, description, label, apply }) => ({
   name,
@@ -17,7 +10,11 @@ const accessCommand = ({ name, aliases, description, label, apply }) => ({
   thread: false,
   cooldown: 0,
   run: async ({ sock, parsed, args, chat, db, reply }) => {
-    const id = await resolveTarget(sock, db, { ...parsed, args, chat });
+    const id = await targetId(
+      sock,
+      { ...parsed, args, chat },
+      `${name} <@user>`,
+    );
     await apply(db.access, id);
     await reply(`${label}: *${await displayName(sock, db, id)}*`);
   },
@@ -37,7 +34,7 @@ export default [
     name: "permit",
     aliases: ["allow"],
     description:
-      "let a user or group use the bot (mention, reply, name, or run in the chat)",
+      "let a user or group use the bot (mention, reply, or run in the chat)",
     label: "Permitted",
     apply: (access, id) => access.set(id, "allowed"),
   }),
