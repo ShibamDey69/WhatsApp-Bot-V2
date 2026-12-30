@@ -19,6 +19,7 @@ const keyOf = (chat, id) => `${chat}|${id}`;
 
 export const parseAnswer = (word) => ANSWERS.get(word);
 export const hasGame = (chat, id) => games.has(keyOf(chat, id));
+export const isGuessing = (chat, id) => games.get(keyOf(chat, id))?.api.won === true;
 export const endGame = (chat, id) => games.delete(keyOf(chat, id));
 
 function keepAlive(key, game) {
@@ -86,7 +87,7 @@ async function step(chat, id, task) {
   await request(game, () => task(game));
 
   const state = snapshot(game);
-  if (state.guess || state.gaveUp) games.delete(key);
+  if (state.gaveUp) games.delete(key);
   return state;
 }
 
@@ -95,6 +96,40 @@ export const answerGame = (chat, id, answer) =>
     await game.api.answer(answer);
     game.number += 1;
   });
+
+// Akinator's guess was right: tell it, then end the game.
+export async function confirmGuess(chat, id) {
+  const game = games.get(keyOf(chat, id));
+  if (!game?.api.won) throw new CommandError("There is no guess to confirm.");
+
+  games.delete(keyOf(chat, id));
+  // Only feeds Akinator's statistics; the game is over either way.
+  await game.api.submitWin().catch(() => {});
+}
+
+// The guess was wrong: Akinator carries on with more questions or another guess.
+export async function rejectGuess(chat, id) {
+  const key = keyOf(chat, id);
+  const game = games.get(key);
+  if (!game?.api.won) throw new CommandError("There is no guess to reject.");
+
+  keepAlive(key, game);
+  try {
+    await request(game, () => game.api.continue());
+  } catch (error) {
+    // Akinator can refuse to continue (its anti-bot check), so the game cannot go on.
+    games.delete(key);
+    throw new CommandError(
+      "Akinator couldn't continue after the wrong guess, so you win this round.",
+      { cause: error.cause ?? error },
+    );
+  }
+
+  game.number += 1;
+  const state = snapshot(game);
+  if (state.gaveUp) games.delete(key);
+  return state;
+}
 
 export const undoAnswer = (chat, id) =>
   step(chat, id, async (game) => {

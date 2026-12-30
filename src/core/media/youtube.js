@@ -6,15 +6,28 @@ import { yt } from "./yt.js";
 const MAX_DURATION_SECONDS = 600;
 const YOUTUBE_URL = /^(https?:\/\/)?(www\.)?(youtube\.com|youtu\.be)\//i;
 
+// WhatsApp only plays H.264 + AAC in mp4 and AAC in m4a. Left alone, tubepull picks
+// the best stream, often AV1 or VP9, which it copies as it is or puts in an mkv
+// file; WhatsApp shows those as unplayable. So the codec is pinned (and re-encoded
+// only when a video has no H.264 stream), and the quality is capped to keep the
+// file small.
 const MEDIA_TYPES = {
   video: {
-    options: { type: "video", videoFormat: "mp4" },
-    payload: (path) => ({ video: { url: path } }),
+    options: {
+      type: "video",
+      container: "mp4",
+      codecPreference: ["avc1"],
+      allowTranscode: true,
+      quality: "720p",
+    },
+    extension: ".mp4",
+    payload: (path) => ({ video: { url: path }, mimetype: "video/mp4" }),
     failure: "Failed to download video.",
   },
   audio: {
-    options: { type: "audio", audioFormat: "opus" },
-    payload: (path) => ({ audio: { url: path } }),
+    options: { type: "audio", audioFormat: "m4a" },
+    extension: ".m4a",
+    payload: (path) => ({ audio: { url: path }, mimetype: "audio/mp4" }),
     failure: "Failed to download audio.",
   },
 };
@@ -54,6 +67,10 @@ export async function sendYoutubeMedia({
       overwrite: true,
     });
     path = download.path;
+
+    if (!path.endsWith(media.extension)) {
+      throw new Error(`unexpected output file ${path}`);
+    }
 
     await sock.sendMessage(chat, media.payload(path), { quoted: message });
   } catch (error) {
