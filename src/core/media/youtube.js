@@ -1,7 +1,6 @@
 import fs from "fs-extra";
 import { tmpdir } from "node:os";
 import { CommandError } from "../utils/errors.js";
-import { OGG_MIME, toOgg } from "./audio.js";
 import { yt } from "./yt.js";
 
 const MAX_DURATION_SECONDS = 600;
@@ -28,7 +27,7 @@ const MEDIA_TYPES = {
   audio: {
     options: { type: "audio", audioFormat: "m4a" },
     extension: ".m4a",
-    payload: (path) => ({ audio: { url: path }, mimetype: OGG_MIME }),
+    payload: (path) => ({ audio: { url: path }, mimetype: "audio/ogg" }),
     failure: "Failed to download audio.",
   },
 };
@@ -46,7 +45,6 @@ export async function sendYoutubeMedia({
 }) {
   const media = MEDIA_TYPES[type];
   let path;
-  let sound;
 
   try {
     const info = await yt.getInfo(url);
@@ -74,13 +72,11 @@ export async function sendYoutubeMedia({
       throw new Error(`unexpected output file ${path}`);
     }
 
-    if (type === "audio") sound = await toOgg(path);
-
-    await sock.sendMessage(chat, media.payload(sound ?? path), { quoted: message });
+    await sock.sendMessage(chat, media.payload(path), { quoted: message });
   } catch (error) {
     if (error instanceof CommandError) throw error;
     throw new CommandError(media.failure, { cause: error });
   } finally {
-    await Promise.all([path, sound].filter(Boolean).map((file) => fs.remove(file))).catch(() => {});
+    if (path) await fs.remove(path).catch(() => {});
   }
 }

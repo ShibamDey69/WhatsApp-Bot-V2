@@ -1,12 +1,14 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
 import fs from "fs-extra";
 import { CommandError } from "../utils/errors.js";
-import { OGG_MIME, toOgg } from "./audio.js";
 
+const run = promisify(execFile);
 const MAX_BYTES = 100 * 1024 * 1024;
 
 const IG_HOST = /(^|\.)instagram\.com$/;
@@ -167,7 +169,7 @@ const limitSize = () => {
 
 export async function sendRemoteMedia({ sock, chat, message, link, audio = false }) {
   const path = join(tmpdir(), `social-${randomUUID()}`);
-  const sound = `${path}.ogg`;
+  const sound = `${path}.m4a`;
 
   try {
     const response = await fetch(link, { signal: AbortSignal.timeout(120_000) });
@@ -189,8 +191,16 @@ export async function sendRemoteMedia({ sock, chat, message, link, audio = false
       return true;
     }
 
-    await toOgg(path);
-    await sock.sendMessage(chat, { audio: { url: sound }, mimetype: OGG_MIME }, { quoted: message });
+    try {
+      await run(process.env.FFMPEG_PATH ?? "ffmpeg", [
+        "-y", "-loglevel", "error", "-i", path, "-vn", "-c:a", "aac", "-b:a", "128k", sound,
+      ]);
+    } catch (error) {
+      if (/matches no streams|does not contain any stream/i.test(error.stderr ?? ""))
+        throw new CommandError("This video has no sound.");
+      throw error;
+    }
+    await sock.sendMessage(chat, { audio: { url: sound }, mimetype: "audio/ogg" }, { quoted: message });
     return true;
   } catch (error) {
     if (error instanceof CommandError) throw error;
