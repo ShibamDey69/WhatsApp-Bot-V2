@@ -79,18 +79,25 @@ export function createMessageHandler({ commands, db }) {
       sock.sendMessage(chat, { text: body }, { quoted: message });
 
     if (!command) {
+      if (!/^[\p{L}\p{N}]/u.test(name)) return;
+
       const matches = suggest(name);
-      if (matches.length) {
-        const rerun = (match) => [config.prefix + match, `${config.prefix}${match} ${args.join(" ")}`.trim()];
-        const list = matches.map((match) => config.prefix + match).join(", ");
-        await sendButtons(
-          sock,
-          chat,
-          `Unknown command. Did you mean ${list}?`,
-          matches.map(rerun),
-          message,
-        );
+      if (!matches.length) {
+        await reply(`No commands available for "${name}". Send ${config.prefix}help to see them.`);
+        return;
       }
+
+      const list = matches.map((match) => config.prefix + match).join(", ");
+      const text = `Unknown command. Did you mean ${list}?`;
+      const buttons = matches
+        .filter((match) => !commands.get(match).media)
+        .map((match) => [
+          config.prefix + match,
+          `${config.prefix}${match} ${args.join(" ")}`.trim(),
+        ]);
+
+      if (buttons.length) await sendButtons(sock, chat, text, buttons, message);
+      else await reply(text);
       return;
     }
 

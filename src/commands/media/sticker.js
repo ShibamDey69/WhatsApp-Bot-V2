@@ -15,6 +15,7 @@ export default {
   aliases: ["s", "stk"],
   description: `Make a sticker from an image, video or GIF (send or reply). Add --sound or -s to keep a video's sound`,
   cooldown: 5,
+  media: true,
   thread: false,
   run: async ({ sock, parsed, args, chat, message }) => {
     const flags = args.map((arg) => arg.toLowerCase());

@@ -124,7 +124,7 @@ Add `-a` or `--audio` to `ytdl`, `igdl` or `fbdl` to get the audio only. Share l
 
 **Add a command:** create a file in `src/commands/` exporting `{ name, description, run }`.
 `run` receives `{ sock, message, parsed, args, chat, sender, user, owner, db, commands, reply }` — `user` is the sender's record `{ uses, lastUsed, trials, name }`, and `db.users` exposes async `get`, `name`, `setName`, `recordUse`, `bumpTrial`, `count`, `list` queries.
-Use a lowercase `name`. Optional: `aliases`, `cooldown` (seconds), `owner: true`, `quiet: true` (skip the wait message), `premium: true` with `trial: N` free tries per user, `requireEnv: ["configKeys"]` (must be non-empty in the environment).
+Use a lowercase `name`. Optional: `aliases`, `cooldown` (seconds), `owner: true`, `quiet: true` (skip the wait message), `media: true` (needs an attached or replied file, so typo suggestions show no button), `premium: true` with `trial: N` free tries per user, `requireEnv: ["configKeys"]` (must be non-empty in the environment).
 
 **Production**
 - Run under a supervisor with a restart delay, e.g. `pm2 start npm --name wa-bot -- start`.
