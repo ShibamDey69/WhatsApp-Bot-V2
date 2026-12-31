@@ -4,7 +4,7 @@ import { CommandError } from "../utils/errors.js";
 import { yt } from "./yt.js";
 
 const MAX_DURATION_SECONDS = 600;
-const YOUTUBE_URL = /^(https?:\/\/)?(www\.)?(youtube\.com|youtu\.be)\//i;
+const YOUTUBE_URL = /^(https?:\/\/)?((www|m|music)\.)?(youtube\.com|youtu\.be)\//i;
 
 // WhatsApp only plays H.264 + AAC in mp4 and AAC in m4a. Left alone, tubepull picks
 // the best stream, often AV1 or VP9, which it copies as it is or puts in an mkv

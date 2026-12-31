@@ -102,8 +102,11 @@ The business model: you pay the AI provider per request, and charge your users f
 | Command | Does |
 | --- | --- |
 | `!sticker` (`!s`) | image, video or GIF to sticker — send it with the command or reply to it. `--sound` / `-s` on a video also keeps its sound (not possible for images). Needs ffmpeg. Pack and author via `STICKER_PACK` / `STICKER_AUTHOR` |
+| `!ytdl <url>` | YouTube video (aliases `yt`, `youtube`) |
 | `!igdl <url>` | Instagram photos and videos (aliases `ig`, `instagram`) |
 | `!fbdl <url>` | Facebook videos (aliases `fb`, `facebook`) |
+
+Add `-a` or `--audio` to `ytdl`, `igdl` or `fbdl` to get the audio only. Share links work too.
 
 ## Music in calls
 

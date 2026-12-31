@@ -3,30 +3,57 @@ import config from "../../config.js";
 import { CommandError } from "../../core/utils/errors.js";
 import { formatDuration } from "../../core/utils/format.js";
 import { isYoutubeUrl, sendYoutubeMedia } from "../../core/media/youtube.js";
+import {
+  getFacebookMedia,
+  getInstagramMedia,
+  isFacebookUrl,
+  isInstagramUrl,
+  sendRemoteMedia,
+} from "../../core/media/social.js";
+
+const MAX_ITEMS = 10;
+const isAudioFlag = (arg) => arg === "-a" || arg === "--audio";
 
 const durationLine = (info) =>
   `*Duration:* ${formatDuration(info.durationSec)} min`;
-
-const AUDIO_FLAGS = new Set(["-a", "--audio"]);
 
 const caption = (info, audio) =>
   `*Title:* ${info.title}\n${durationLine(info)}\n*Author:* ${info.author}` +
   (audio ? `\n*Link:* ${info.url}` : "");
 
+const downloader = ({ site, isValid, send, ...definition }) => ({
+  ...definition,
+  cooldown: 4,
+  run: async (context) => {
+    const audio = context.args.some(isAudioFlag);
+    const url = context.args.find((arg) => !isAudioFlag(arg));
+
+    if (!url) {
+      throw new CommandError(`Usage: ${config.prefix}${definition.name} <url> [-a | --audio]`);
+    }
+    if (!isValid(url)) throw new CommandError(`Invalid ${site} URL.`);
+
+    await send({ ...context, url, audio });
+  },
+});
+
+const sendSocial = (getMedia) => async ({ sock, chat, message, url, audio }) => {
+  let sent = 0;
+  for (const link of (await getMedia(url)).slice(0, MAX_ITEMS)) {
+    sent += await sendRemoteMedia({ sock, chat, message, link, audio });
+  }
+  if (!sent) throw new CommandError("Photos have no audio.");
+};
+
 export default [
-  {
+  downloader({
     name: "ytdl",
     aliases: ["yt", "youtube"],
     description: "Download YouTube video via URL (-a / --audio for audio)",
-    cooldown: 4,
-    run: async ({ sock, args, chat, message }) => {
-      const audio = args.some((arg) => AUDIO_FLAGS.has(arg));
-      const url = args.find((arg) => !AUDIO_FLAGS.has(arg));
-
-      if (!url) throw new CommandError(`Usage: ${config.prefix}ytdl <url> [-a | --audio]`);
-      if (!isYoutubeUrl(url)) throw new CommandError("Invalid YouTube URL.");
-
-      await sendYoutubeMedia({
+    site: "YouTube",
+    isValid: isYoutubeUrl,
+    send: ({ sock, chat, message, url, audio }) =>
+      sendYoutubeMedia({
         sock,
         chat,
         message,
@@ -34,9 +61,24 @@ export default [
         type: audio ? "audio" : "video",
         label: audio ? "Audio" : "Video",
         caption: (info) => caption(info, audio),
-      });
-    },
-  },
+      }),
+  }),
+  downloader({
+    name: "igdl",
+    aliases: ["ig", "instagram"],
+    description: "Download Instagram media via URL (-a / --audio for audio)",
+    site: "Instagram",
+    isValid: isInstagramUrl,
+    send: sendSocial(getInstagramMedia),
+  }),
+  downloader({
+    name: "fbdl",
+    aliases: ["fb", "facebook"],
+    description: "Download a Facebook video via URL (-a / --audio for audio)",
+    site: "Facebook",
+    isValid: isFacebookUrl,
+    send: sendSocial(getFacebookMedia),
+  }),
   {
     name: "music",
     aliases: ["m", "song"],
