@@ -6,7 +6,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import config from "../../config.js";
 import { CommandError } from "../../core/utils/errors.js";
-import { getSocialMedia, isSocialUrl } from "../../core/media/snapsave.js";
+import { getSocialMedia, isSocialUrl } from "../../core/media/igdl.js";
 
 const MAX_ITEMS = 10;
 const MAX_BYTES = 100 * 1024 * 1024;
@@ -55,15 +55,15 @@ async function sendMedia({ sock, chat, message, link }) {
 
 export default {
   name: "igdl",
-  aliases: ["ig", "instagram", "fbdl", "fb"],
-  description: "Download Instagram or Facebook media via URL",
+  aliases: ["ig", "instagram"],
+  description: "Download Instagram media via URL",
   cooldown: 4,
   run: async ({ sock, args, chat, message }) => {
     const [url] = args;
 
     if (!url) throw new CommandError(`Usage: ${config.prefix}igdl <url>`);
     if (!isSocialUrl(url)) {
-      throw new CommandError("Invalid Instagram or Facebook URL.");
+      throw new CommandError("Invalid Instagram URL.");
     }
 
     const links = await getSocialMedia(url);
