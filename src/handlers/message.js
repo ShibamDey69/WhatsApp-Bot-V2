@@ -3,6 +3,7 @@ import { isOwnerId, userId } from "../core/users/access.js";
 import { CommandError } from "../core/utils/errors.js";
 import logger from "../core/utils/logger.js";
 import { logMessage } from "../core/messaging/message-log.js";
+import { sendButtons } from "../core/messaging/buttons.js";
 import { parseMessage } from "../core/messaging/message.js";
 import { premiumGate } from "../core/users/premium.js";
 import { createSuggester } from "../core/bot/fuzzy.js";
@@ -80,8 +81,15 @@ export function createMessageHandler({ commands, db }) {
     if (!command) {
       const matches = suggest(name);
       if (matches.length) {
-        const list = matches.map((match) => `${config.prefix}${match}`).join(", ");
-        await reply(`Unknown command. Did you mean ${list}?`);
+        const rerun = (match) => [config.prefix + match, `${config.prefix}${match} ${args.join(" ")}`.trim()];
+        const list = matches.map((match) => config.prefix + match).join(", ");
+        await sendButtons(
+          sock,
+          chat,
+          `Unknown command. Did you mean ${list}?`,
+          matches.map(rerun),
+          message,
+        );
       }
       return;
     }
