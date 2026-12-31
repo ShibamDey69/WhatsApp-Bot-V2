@@ -5,6 +5,7 @@ import logger from "../core/utils/logger.js";
 import { logMessage } from "../core/messaging/message-log.js";
 import { parseMessage } from "../core/messaging/message.js";
 import { premiumGate } from "../core/users/premium.js";
+import { createSuggester } from "../core/bot/fuzzy.js";
 import { WorkerPool } from "../core/bot/worker-pool.js";
 
 const DEFAULT_COOLDOWN_SECONDS = 10;
@@ -32,6 +33,8 @@ const describeCommands = (commands) => {
 };
 
 export function createMessageHandler({ commands, db }) {
+  const suggest = createSuggester(commands);
+
   const denialReason = async ({ owner, command, chat, id }) => {
     if (owner) return null;
     const chatStatus = await db.access.get(chat);
@@ -68,11 +71,20 @@ export function createMessageHandler({ commands, db }) {
       .slice(config.prefix.length)
       .trim()
       .split(/\s+/);
-    const command = commands.get(commandName.toLowerCase());
-    if (!command) return;
+    const name = commandName.toLowerCase();
+    const command = commands.get(name);
 
     const reply = (body) =>
       sock.sendMessage(chat, { text: body }, { quoted: message });
+
+    if (!command) {
+      const matches = suggest(name);
+      if (matches.length) {
+        const list = matches.map((match) => `${config.prefix}${match}`).join(", ");
+        await reply(`Unknown command. Did you mean ${list}?`);
+      }
+      return;
+    }
 
     const id = await userId(sock, fromMe ? sock.user.lid : sender);
     const owner = fromMe || (await isOwnerId(sock, id, config.owners));
