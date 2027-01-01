@@ -7,6 +7,7 @@ import { Worker } from "node:worker_threads";
 import { isJidGroup } from "baileys";
 import config from "../../config.js";
 import { jidUser } from "../users/access.js";
+import { getLink, removeLink, setLink } from "./links.js";
 import { formatDuration } from "../utils/format.js";
 import logger from "../utils/logger.js";
 const TEMP_DIR = join(tmpdir(), "wa-bot-music");
@@ -430,9 +431,13 @@ async function openCall(session) {
     const { CallStatus, AudioPlayerStatus, createAudioPlayer, entersState } =
       voip;
     if (isJidGroup(session.chat)) {
-      // A link call can be rejoined after a reconnect, with members still in it.
+      session.link ??= await getLink(session.chat);
       if (!session.link) {
         session.link = (await manager.createCallLink("audio")).url;
+        await setLink(session.chat, session.link);
+      }
+      if (!session.linkShared) {
+        session.linkShared = true;
         say(session, `Tap to join the music call:\n${session.link}`);
       }
       call = await manager.joinCallLink(session.link);
@@ -517,6 +522,7 @@ async function openCall(session) {
       await call?.hangup().catch(() => {});
       return;
     }
+    if (isJidGroup(session.chat)) await removeLink(session.chat);
     endSession(session, "Couldn't start the call.", error);
   }
 }
