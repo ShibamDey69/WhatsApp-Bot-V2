@@ -456,11 +456,11 @@ async function openCall(session) {
     });
     call.on("error", (error) => {
       if (stale()) return;
-      let participants;
-      try {
-        participants = call.participants.length;
-      } catch {}
-      logger.warn({ participants, err: error }, "call error");
+      const participants = call.participants.length;
+      if (call.status === CallStatus.Active) {
+        logger.warn({ participants, err: error }, "call error, staying in the call");
+        return;
+      }
       endSession(session, `Call error: ${error.message}`, error);
     });
     for (const event of [
