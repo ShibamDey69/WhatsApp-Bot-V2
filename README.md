@@ -117,12 +117,14 @@ It keeps quality as high as the target allows and only then lowers quality or re
 | File | How |
 | --- | --- |
 | JPG, PNG, WebP, BMP, TIFF, HEIC, AVIF | lossless first, then the best JPEG or WebP quality that fits, then resizing (ffmpeg, jimp as backup) |
-| GIF, animated WebP | resize and lower the frame rate |
-| PDF | lossless optimization (`qpdf`), then Ghostscript image downsampling, then JPEG re-encoding of embedded images |
+| GIF | resize and lower the frame rate |
+| PDF | lossless optimization, then embedded images re-encoded and resized (MuPDF, runs in Node, nothing to install) |
 | DOCX, XLSX, PPTX, ODT, EPUB, ZIP | lossless repack, then embedded images re-encoded |
 | Anything else | lossless ZIP |
 
-Needs ffmpeg. `ghostscript` and `qpdf` are optional but recommended for PDFs (`pkg install ghostscript qpdf` on Termux, `apt install ghostscript qpdf` on Debian). Files up to 50 MB.
+Needs ffmpeg (ffprobe is used when present, otherwise ffmpeg alone). Everything else is an npm package: `mupdf` for PDFs, `fflate` for Office files and ZIPs, `jimp` as an image backup. Files up to 50 MB. Animated WebP is not supported.
+
+`mupdf` is AGPL-3.0 licensed, so check that suits how you run and share the bot.
 
 ## Music in calls
 

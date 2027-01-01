@@ -3,7 +3,6 @@ import { CommandError } from "../../utils/errors.js";
 import { isZip, repackZip, zipFile } from "./archive.js";
 import { Best } from "./best.js";
 import { compressImage, compressImageWithJimp } from "./images.js";
-import { recompressPdfImages } from "./pdf-images.js";
 import { compressPdf } from "./pdf.js";
 import { FFMPEG, hasTool, oneAtATime } from "./tools.js";
 
@@ -20,6 +19,7 @@ export function detect(buffer, name) {
   const ext = extname(name).slice(1).toLowerCase();
   if (starts(buffer, "%PDF")) return "pdf";
   if (isZip(buffer)) return "zip";
+  if (starts(buffer, "RIFF") && starts(buffer, "WEBP", 8) && buffer.subarray(0, 64).includes("ANIM")) return "animated-webp";
   if (
     buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) ||
     starts(buffer, "\x89PNG") || starts(buffer, "GIF8") || starts(buffer, "BM") ||
@@ -45,6 +45,9 @@ async function attempt(stage, causes) {
 
 async function compress(buffer, name, target) {
   const kind = detect(buffer, name);
+  if (kind === "animated-webp") {
+    throw new CommandError("Animated WebP can't be compressed here. Send it as a GIF instead.");
+  }
   const ext = extname(name).slice(1).toLowerCase() || "bin";
   const best = new Best(target, buffer.length);
   const causes = [];
@@ -56,7 +59,6 @@ async function compress(buffer, name, target) {
     stages.push(() => compressImageWithJimp(buffer, best, isPng));
   } else if (kind === "pdf") {
     stages.push(() => compressPdf(buffer, best));
-    stages.push(() => recompressPdfImages(buffer, best));
   } else if (kind === "zip") {
     stages.push(() => repackZip(buffer, best, ext));
   }
@@ -81,12 +83,6 @@ async function compress(buffer, name, target) {
     if (kind !== "other" && !(await hasTool(FFMPEG))) {
       throw new CommandError(
         "ffmpeg isn't installed on the server, so I can't compress this. Install it and try again.",
-        causes.length ? { cause: causes[0] } : undefined,
-      );
-    }
-    if (kind === "pdf" && !(await hasTool("gs"))) {
-      throw new CommandError(
-        "I couldn't shrink that PDF. Ghostscript isn't installed on the server, and it is needed to compress PDFs that don't hold plain JPEG images.",
         causes.length ? { cause: causes[0] } : undefined,
       );
     }

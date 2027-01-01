@@ -1,13 +1,13 @@
 import { join } from "node:path";
 import fs from "fs-extra";
 import { bestLevel } from "./best.js";
+import { probe } from "./probe.js";
 import { FFMPEG, run, withDir } from "./tools.js";
 
 const JPEG_FLOOR = [2, 3, 4, 5, 6, 8, 10, 12, 14];
 const WEBP_FLOOR = [98, 95, 92, 88, 84, 80, 76, 72, 68];
 const SCALES = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.12];
 const LOSSLESS_CODECS = new Set(["png", "bmp", "tiff", "gif", "pam", "ppm"]);
-const ALPHA = /rgba|bgra|argb|abgr|yuva|gbrap|ya8|ya16|pal8/;
 
 const PNG = ["-c:v", "png", "-compression_level", "9", "-pred", "mixed"];
 const PALETTE =
@@ -21,21 +21,6 @@ const STILL = {
 };
 
 const percent = (scale) => `${Math.round(scale * 100)}%`;
-
-async function probe(file) {
-  const { stderr } = await run(FFMPEG, [
-    "-hide_banner", "-i", file, "-map", "0:v:0", "-f", "null", "-",
-  ]);
-  const stream = /Video: (\w+)[^\n]*?, ([a-z0-9_]+)(?:\([^)]*\))?[^\n]*?, (\d+)x(\d+)/.exec(stderr);
-  if (!stream) throw new Error("no image stream");
-  const frames = [...stderr.matchAll(/frame=\s*(\d+)/g)].at(-1)?.[1];
-  return {
-    codec: stream[1],
-    alpha: ALPHA.test(stream[2]),
-    width: Number(stream[3]),
-    frames: Number(frames) || 1,
-  };
-}
 
 function converter(dir, input) {
   let count = 0;
@@ -95,18 +80,6 @@ async function animated(convert, info, best) {
   const ratio = best.target / best.original;
   const scales = [1, 0.75, 0.55, 0.4, 0.3, 0.2].filter((scale) => scale * scale >= ratio * 0.6);
   for (const scale of scales.length ? scales : [0.2]) {
-    if (info.codec === "webp") {
-      const attempt = async (level) => [
-        await convert({
-          ext: "webp", scale, single: false,
-          args: ["-c:v", "libwebp_anim", "-quality", level, "-loop", "0"],
-        }),
-        { ext: "webp", note: `Animated WebP (quality ${level}), resized to ${percent(scale)}` },
-      ];
-      if (await bestLevel(WEBP_FLOOR, attempt, best)) return;
-      continue;
-    }
-
     for (const fps of [null, 10]) {
       const data = await convert({
         ext: "gif", scale, single: false, args: ["-loop", "0"],
@@ -125,7 +98,7 @@ export function compressImage(buffer, best) {
 
     const info = await probe(input);
     const convert = converter(dir, input);
-    const move = info.frames > 1 && ["gif", "webp"].includes(info.codec) ? animated : still;
+    const move = info.frames > 1 && info.codec === "gif" ? animated : still;
     await move(convert, info, best);
   });
 }
