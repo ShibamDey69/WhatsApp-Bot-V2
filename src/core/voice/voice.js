@@ -455,7 +455,13 @@ async function openCall(session) {
       else endSession(session, `The call ended (${why}).`);
     });
     call.on("error", (error) => {
-      if (!stale()) endSession(session, "Call error.", error);
+      if (stale()) return;
+      let participants;
+      try {
+        participants = call.participants.length;
+      } catch {}
+      logger.warn({ participants, err: error }, "call error");
+      endSession(session, `Call error: ${error.message}`, error);
     });
     for (const event of [
       "participantJoin",
