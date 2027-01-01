@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import fs from "fs-extra";
 import { bestLevel } from "./best.js";
-import { FFMPEG, FFPROBE, run, withDir } from "./tools.js";
+import { FFMPEG, run, withDir } from "./tools.js";
 
 const JPEG_FLOOR = [2, 3, 4, 5, 6, 8, 10, 12, 14];
 const WEBP_FLOOR = [98, 95, 92, 88, 84, 80, 76, 72, 68];
@@ -23,18 +23,17 @@ const STILL = {
 const percent = (scale) => `${Math.round(scale * 100)}%`;
 
 async function probe(file) {
-  const { stdout } = await run(FFPROBE, [
-    "-v", "error", "-count_packets", "-select_streams", "v:0",
-    "-show_entries", "stream=codec_name,width,height,pix_fmt,nb_read_packets",
-    "-of", "json", file,
+  const { stderr } = await run(FFMPEG, [
+    "-hide_banner", "-i", file, "-map", "0:v:0", "-f", "null", "-",
   ]);
-  const stream = JSON.parse(stdout).streams?.[0];
+  const stream = /Video: (\w+)[^\n]*?, ([a-z0-9_]+)(?:\([^)]*\))?[^\n]*?, (\d+)x(\d+)/.exec(stderr);
   if (!stream) throw new Error("no image stream");
+  const frames = [...stderr.matchAll(/frame=\s*(\d+)/g)].at(-1)?.[1];
   return {
-    codec: stream.codec_name,
-    width: stream.width,
-    alpha: ALPHA.test(stream.pix_fmt ?? ""),
-    frames: Number(stream.nb_read_packets) || 1,
+    codec: stream[1],
+    alpha: ALPHA.test(stream[2]),
+    width: Number(stream[3]),
+    frames: Number(frames) || 1,
   };
 }
 
