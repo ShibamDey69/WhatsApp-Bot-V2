@@ -108,6 +108,22 @@ The business model: you pay the AI provider per request, and charge your users f
 
 Add `-a` or `--audio` to `ytdl`, `igdl` or `fbdl` to get the audio only. Share links work too.
 
+## Compress (premium)
+
+`!compress <size>` (aliases `cmp`, `shrink`) shrinks an image or document to a target such as `500kb` or `2mb`. Send the file with the command or reply to it. The result comes back as a document, so WhatsApp does not recompress it.
+
+It keeps quality as high as the target allows and only then lowers quality or resolution. If the target cannot be reached, it sends the closest result and says so.
+
+| File | How |
+| --- | --- |
+| JPG, PNG, WebP, BMP, TIFF, HEIC, AVIF | lossless first, then the best JPEG or WebP quality that fits, then resizing (ffmpeg, jimp as backup) |
+| GIF, animated WebP | resize and lower the frame rate |
+| PDF | lossless optimization (`qpdf`), then Ghostscript image downsampling, then JPEG re-encoding of embedded images |
+| DOCX, XLSX, PPTX, ODT, EPUB, ZIP | lossless repack, then embedded images re-encoded |
+| Anything else | lossless ZIP |
+
+Needs ffmpeg. `ghostscript` and `qpdf` are optional but recommended for PDFs (`pkg install ghostscript qpdf` on Termux, `apt install ghostscript qpdf` on Debian). Files up to 50 MB.
+
 ## Music in calls
 
 | Command | Does |
