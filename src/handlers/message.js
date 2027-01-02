@@ -119,7 +119,7 @@ export function createMessageHandler({ commands, db }) {
       }
 
       // A follow-up to something already paid for, such as a move in a game.
-      const continuing = command.continues?.({ chat, id }) ?? false;
+      const continuing = command.continues?.({ chat, id, args }) ?? false;
 
       const previous = await db.users.get(id);
       const cooldownMs = (command.cooldown ?? DEFAULT_COOLDOWN_SECONDS) * 1000;

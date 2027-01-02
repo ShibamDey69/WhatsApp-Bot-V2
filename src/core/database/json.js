@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "fs-extra";
 import { dirname } from "node:path";
 import logger from "../utils/logger.js";
@@ -27,6 +28,7 @@ const emptyData = () => ({
   users: {},
   access: {},
   premium: {},
+  monitors: {},
 });
 
 // Version 1 used separate allow/ban maps and, earlier still, a names map.
@@ -74,6 +76,7 @@ export async function openJsonDatabase({ dbFile }) {
   if (legacy) await fs.copyFile(dbFile, `${dbFile}.v1.bak`);
 
   const data = legacy ? upgrade(stored) : (stored ?? emptyData());
+  data.monitors ??= {};
 
   let timer = null;
   let writes = Promise.resolve();
@@ -100,7 +103,7 @@ export async function openJsonDatabase({ dbFile }) {
 
   if (legacy) await flush();
 
-  const { users, access, premium } = data;
+  const { users, access, premium, monitors } = data;
 
   const ensureUser = (id) =>
     (users[id] ??= {
@@ -179,6 +182,47 @@ export async function openJsonDatabase({ dbFile }) {
       },
       list: async () =>
         Object.entries(premium).map(([id, plan]) => ({ id, ...plan })),
+    },
+
+    monitors: {
+      async add(monitor) {
+        const id = randomUUID().slice(0, 8);
+        monitors[id] = {
+          ...monitor,
+          status: null,
+          lastCode: null,
+          slowNow: false,
+          lastCheckedAt: 0,
+          lastChangedAt: null,
+          createdAt: Date.now(),
+        };
+        save();
+        return id;
+      },
+      get: async (id) => (monitors[id] ? { id, ...monitors[id] } : null),
+      async update(id, patch) {
+        if (!monitors[id]) return;
+        Object.assign(monitors[id], patch);
+        save();
+      },
+      async remove(id) {
+        delete monitors[id];
+        save();
+      },
+      listByOwner: async (ownerId) =>
+        Object.entries(monitors)
+          .filter(([, monitor]) => monitor.ownerId === ownerId)
+          .map(([id, monitor]) => ({ id, ...monitor })),
+      countByOwner: async (ownerId) =>
+        Object.values(monitors).filter((monitor) => monitor.ownerId === ownerId)
+          .length,
+      count: async () => Object.keys(monitors).length,
+      due: async (now) =>
+        Object.entries(monitors)
+          .filter(
+            ([, monitor]) => monitor.lastCheckedAt + monitor.intervalMs <= now,
+          )
+          .map(([id, monitor]) => ({ id, ...monitor })),
     },
 
     close: flush,

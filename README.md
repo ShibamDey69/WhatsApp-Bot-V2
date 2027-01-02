@@ -124,12 +124,33 @@ It keeps quality as high as the target allows and only then lowers quality or re
 
 Needs ffmpeg. `ghostscript` and `qpdf` are optional and only used when the built-in rewriter can't reach the target (PDFs whose images are not JPEG, encrypted PDFs) (`pkg install ghostscript qpdf` on Termux, `apt install ghostscript qpdf` on Debian). Files up to 50 MB.
 
+### Website monitoring (premium)
+
+`!monitor add <url>` starts checking a website in the background — on a timer that runs on its own, independently of incoming WhatsApp messages, not only when someone sends a command. `!monitor` alone lists every subcommand. The first monitor is free; more need premium (`MAX_MONITORS` total across the bot, 5 per user).
+
+| Command | Does |
+| --- | --- |
+| `!monitor add <url>` | start monitoring a site |
+| `!monitor list` | your monitors and their current status |
+| `!monitor status <id>` | one monitor's detail, with buttons to reconfigure |
+| `!monitor remove <id>` | stop monitoring it |
+| `!monitor interval <id> <1m\|5m\|15m\|30m\|1h\|6h\|12h\|24h>` | how often to check (1 minute to 24 hours) |
+| `!monitor method <id> <GET\|HEAD\|POST\|PUT\|DELETE\|PATCH>` | request method used to check it |
+| `!monitor alert <id> <down\|slow>` | notify only when it's down, or also when it's slow (over 5s) |
+| `!monitor notify <id> <changes\|every>` | message only on a status change, or on every check |
+| `!monitor set <id> <username\|password> <value>` | HTTP Basic Auth credentials sent with each check |
+| `!monitor set <id> <email\|number> <value>` | stored on the record for your own reference only — **not sent anywhere**, since this bot has no email or SMS sending built in |
+| `!monitor unset <id> <field>` | clear one of those fields |
+
+A check counts as down on a non-2xx/3xx status, a timeout, or any network error; you're notified by WhatsApp message the moment it goes down and again when it recovers, not on every check, unless you ask for `every`. Configuration buttons cover every choice that has a fixed set of values (interval, method, alert mode, notify mode); WhatsApp's buttons can't collect typed text, so credentials are always set with the typed `!monitor set` command — there's no way around that on this platform, buttons or not.
+
 ## Music in calls
 
 | Command | Does |
 | --- | --- |
 | `!play <name or link>` | rings the group, plays, or queues if a call is running |
 | `!skip` | skip the current song |
+| `!shuffle` | shuffle the songs waiting in the queue (not the one playing) |
 | `!queue` | now playing and queue |
 | `!stop` | stop and leave |
 

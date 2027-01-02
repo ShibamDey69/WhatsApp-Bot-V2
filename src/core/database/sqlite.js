@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "fs-extra";
 import { dirname } from "node:path";
 
@@ -31,6 +32,29 @@ const SCHEMA = `
     status     TEXT NOT NULL CHECK (status IN ('allowed', 'banned')),
     updated_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS monitors (
+    id                 TEXT PRIMARY KEY,
+    owner_id           TEXT NOT NULL,
+    chat               TEXT NOT NULL,
+    url                TEXT NOT NULL,
+    method             TEXT NOT NULL DEFAULT 'GET',
+    interval_ms        INTEGER NOT NULL,
+    alert_slow         INTEGER NOT NULL DEFAULT 0,
+    slow_threshold_ms  INTEGER NOT NULL DEFAULT 5000,
+    notify_every       INTEGER NOT NULL DEFAULT 0,
+    username           TEXT,
+    password           TEXT,
+    email              TEXT,
+    number             TEXT,
+    status             TEXT,
+    last_code          INTEGER,
+    slow_now           INTEGER NOT NULL DEFAULT 0,
+    last_checked_at    INTEGER NOT NULL DEFAULT 0,
+    last_changed_at    INTEGER,
+    created_at         INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS monitors_by_owner ON monitors (owner_id);
 `;
 
 const sqliteFile = (dbFile) => `${dbFile.replace(/\.json$/i, "")}.sqlite`;
@@ -211,6 +235,21 @@ export async function openSqliteDatabase({ dbFile }) {
     ),
     removePlan: db.prepare("DELETE FROM premium WHERE user_id = ?"),
     listPlans: db.prepare("SELECT * FROM premium ORDER BY granted_at, user_id"),
+    insertMonitor: db.prepare(
+      "INSERT INTO monitors (id, owner_id, chat, url, method, interval_ms, alert_slow, slow_threshold_ms, notify_every, last_checked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ),
+    monitor: db.prepare("SELECT * FROM monitors WHERE id = ?"),
+    monitorsByOwner: db.prepare(
+      "SELECT * FROM monitors WHERE owner_id = ? ORDER BY created_at",
+    ),
+    countMonitorsByOwner: db.prepare(
+      "SELECT COUNT(*) AS count FROM monitors WHERE owner_id = ?",
+    ),
+    countMonitors: db.prepare("SELECT COUNT(*) AS count FROM monitors"),
+    dueMonitors: db.prepare(
+      "SELECT * FROM monitors WHERE last_checked_at + interval_ms <= ?",
+    ),
+    removeMonitor: db.prepare("DELETE FROM monitors WHERE id = ?"),
   };
 
   const toUser = (row) =>
@@ -229,6 +268,60 @@ export async function openSqliteDatabase({ dbFile }) {
 
   const toPlan = (row) =>
     row ? { expiresAt: row.expires_at, grantedAt: row.granted_at } : null;
+
+  const toMonitor = (row) =>
+    row ? {
+      id: row.id,
+      ownerId: row.owner_id,
+      chat: row.chat,
+      url: row.url,
+      method: row.method,
+      intervalMs: row.interval_ms,
+      alertSlow: Boolean(row.alert_slow),
+      slowThresholdMs: row.slow_threshold_ms,
+      notifyEvery: Boolean(row.notify_every),
+      username: row.username,
+      password: row.password,
+      email: row.email,
+      number: row.number,
+      status: row.status,
+      lastCode: row.last_code,
+      slowNow: Boolean(row.slow_now),
+      lastCheckedAt: row.last_checked_at,
+      lastChangedAt: row.last_changed_at,
+      createdAt: row.created_at,
+    } : null;
+
+  // camelCase patch key -> (sqlite column, value transform)
+  const MONITOR_COLUMNS = {
+    url: ["url", (v) => v],
+    method: ["method", (v) => v],
+    intervalMs: ["interval_ms", (v) => v],
+    alertSlow: ["alert_slow", (v) => (v ? 1 : 0)],
+    slowThresholdMs: ["slow_threshold_ms", (v) => v],
+    notifyEvery: ["notify_every", (v) => (v ? 1 : 0)],
+    username: ["username", (v) => v],
+    password: ["password", (v) => v],
+    email: ["email", (v) => v],
+    number: ["number", (v) => v],
+    status: ["status", (v) => v],
+    lastCode: ["last_code", (v) => v],
+    slowNow: ["slow_now", (v) => (v ? 1 : 0)],
+    lastCheckedAt: ["last_checked_at", (v) => v],
+    lastChangedAt: ["last_changed_at", (v) => v],
+  };
+
+  function updateMonitor(id, patch) {
+    const keys = Object.keys(patch).filter((key) => key in MONITOR_COLUMNS);
+    if (!keys.length) return;
+
+    const assignments = keys.map((key) => `${MONITOR_COLUMNS[key][0]} = ?`);
+    const values = keys.map((key) => MONITOR_COLUMNS[key][1](patch[key]));
+    db.prepare(`UPDATE monitors SET ${assignments.join(", ")} WHERE id = ?`).run(
+      ...values,
+      id,
+    );
+  }
 
   return {
     users: {
@@ -277,6 +370,39 @@ export async function openSqliteDatabase({ dbFile }) {
       },
       list: async () =>
         sql.listPlans.all().map((row) => ({ id: row.user_id, ...toPlan(row) })),
+    },
+
+    monitors: {
+      async add(monitor) {
+        const id = randomUUID().slice(0, 8);
+        sql.insertMonitor.run(
+          id,
+          monitor.ownerId,
+          monitor.chat,
+          monitor.url,
+          monitor.method,
+          monitor.intervalMs,
+          monitor.alertSlow ? 1 : 0,
+          monitor.slowThresholdMs,
+          monitor.notifyEvery ? 1 : 0,
+          0,
+          Date.now(),
+        );
+        return id;
+      },
+      get: async (id) => toMonitor(sql.monitor.get(id)),
+      async update(id, patch) {
+        updateMonitor(id, patch);
+      },
+      async remove(id) {
+        sql.removeMonitor.run(id);
+      },
+      listByOwner: async (ownerId) =>
+        sql.monitorsByOwner.all(ownerId).map(toMonitor),
+      countByOwner: async (ownerId) =>
+        sql.countMonitorsByOwner.get(ownerId).count,
+      count: async () => sql.countMonitors.get().count,
+      due: async (now) => sql.dueMonitors.all(now).map(toMonitor),
     },
 
     async close() {

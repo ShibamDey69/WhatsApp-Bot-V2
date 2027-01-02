@@ -13,6 +13,29 @@ const toUser = (doc) =>
 const toPlan = (doc) =>
   doc ? { expiresAt: doc.expiresAt, grantedAt: doc.grantedAt } : null;
 
+const toMonitor = (doc) =>
+  doc ? {
+    id: doc._id,
+    ownerId: doc.ownerId,
+    chat: doc.chat,
+    url: doc.url,
+    method: doc.method,
+    intervalMs: doc.intervalMs,
+    alertSlow: doc.alertSlow ?? false,
+    slowThresholdMs: doc.slowThresholdMs,
+    notifyEvery: doc.notifyEvery ?? false,
+    username: doc.username ?? null,
+    password: doc.password ?? null,
+    email: doc.email ?? null,
+    number: doc.number ?? null,
+    status: doc.status ?? null,
+    lastCode: doc.lastCode ?? null,
+    slowNow: doc.slowNow ?? false,
+    lastCheckedAt: doc.lastCheckedAt ?? 0,
+    lastChangedAt: doc.lastChangedAt ?? null,
+    createdAt: doc.createdAt ?? 0,
+  } : null;
+
 const insertIfMissing = (id, fields) => ({
   updateOne: {
     filter: { _id: id },
@@ -77,6 +100,8 @@ async function migrate(database) {
   await state.rename(`state_v1_${now}`);
 }
 
+import { randomUUID } from "node:crypto";
+
 export async function openMongoDatabase(
   { mongoUrl, mongoDb },
   mongodbModule,
@@ -95,8 +120,10 @@ export async function openMongoDatabase(
   const users = database.collection("users");
   const access = database.collection("access");
   const premium = database.collection("premium");
+  const monitors = database.collection("monitors");
 
   await users.createIndex({ lastUsed: -1 });
+  await monitors.createIndex({ ownerId: 1 });
 
   const newUser = () => ({ createdAt: Date.now() });
 
@@ -192,6 +219,45 @@ export async function openMongoDatabase(
       async list() {
         const docs = await premium.find({}).sort({ grantedAt: 1 }).toArray();
         return docs.map((doc) => ({ id: doc._id, ...toPlan(doc) }));
+      },
+    },
+
+    monitors: {
+      async add(monitor) {
+        const _id = randomUUID().slice(0, 8);
+        await monitors.insertOne({
+          _id,
+          ...monitor,
+          status: null,
+          lastCode: null,
+          slowNow: false,
+          lastCheckedAt: 0,
+          lastChangedAt: null,
+          createdAt: Date.now(),
+        });
+        return _id;
+      },
+      get: async (id) => toMonitor(await monitors.findOne({ _id: id })),
+      async update(id, patch) {
+        await monitors.updateOne({ _id: id }, { $set: patch });
+      },
+      async remove(id) {
+        await monitors.deleteOne({ _id: id });
+      },
+      async listByOwner(ownerId) {
+        const docs = await monitors
+          .find({ ownerId })
+          .sort({ createdAt: 1 })
+          .toArray();
+        return docs.map(toMonitor);
+      },
+      countByOwner: async (ownerId) => monitors.countDocuments({ ownerId }),
+      count: async () => monitors.countDocuments({}),
+      async due(now) {
+        const docs = await monitors
+          .find({ $expr: { $lte: [{ $add: ["$lastCheckedAt", "$intervalMs"] }, now] } })
+          .toArray();
+        return docs.map(toMonitor);
       },
     },
 

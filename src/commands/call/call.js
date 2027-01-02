@@ -6,6 +6,7 @@ import {
   play,
   queue,
   resume,
+  shuffle,
   skip,
   stop,
   volume
@@ -66,6 +67,11 @@ export default [
     aliases: ["q", "np"],
     description: "Show what's playing and the queue",
     action: ({ chat }) => queue(chat),
+  }),
+  voiceCommand({
+    name: "shuffle",
+    description: "Shuffle the upcoming queue",
+    action: ({ chat }) => shuffle(chat),
   }),
   voiceCommand({
     name: "stop",

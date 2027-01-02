@@ -13,9 +13,10 @@ const DRIVERS = {
 /**
  * Every driver returns the same asynchronous interface:
  *
- *   users    get, name, setName, recordUse, bumpTrial, refundTrial, count, list
- *   access   get, set, remove, list       status is "allowed" or "banned"
- *   premium  get, set, remove, list       plan is { expiresAt, grantedAt }, expiresAt 0 = lifetime
+ *   users     get, name, setName, recordUse, bumpTrial, refundTrial, count, list
+ *   access    get, set, remove, list       status is "allowed" or "banned"
+ *   premium   get, set, remove, list       plan is { expiresAt, grantedAt }, expiresAt 0 = lifetime
+ *   monitors  add, get, update, remove, listByOwner, countByOwner, count, due
  *   close
  */
 export async function openDatabase(options = config) {

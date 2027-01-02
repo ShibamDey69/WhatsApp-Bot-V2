@@ -2,6 +2,7 @@ import { createClient } from "./core/bot/client.js";
 import { loadCommands } from "./core/bot/commands.js";
 import { openDatabase } from "./core/database/index.js";
 import logger from "./core/utils/logger.js";
+import { startMonitoring } from "./core/monitor/scheduler.js";
 import { shutdown as shutdownVoice } from "./core/voice/voice.js";
 import { createMessageHandler } from "./handlers/message.js";
 
@@ -10,12 +11,14 @@ async function main() {
   const commands = await loadCommands();
   let sock;
   let stopping = false;
+  let stopMonitoring = () => {};
 
   const stop = async (exitCode = 0) => {
     if (stopping) return;
     stopping = true;
 
     const steps = [
+      ["monitor shutdown", () => stopMonitoring()],
       ["voice shutdown", shutdownVoice],
       ["socket close", () => sock.destroy()],
       ["database close", () => db.close()],
@@ -36,6 +39,7 @@ async function main() {
     onMessage: createMessageHandler({ commands, db }),
     onStop: stop,
   });
+  stopMonitoring = startMonitoring(sock, db);
 
   process.on("unhandledRejection", (error) =>
     logger.error({ err: error }, "unhandled rejection"),

@@ -748,5 +748,20 @@ export function queue(chat) {
     .filter(Boolean)
     .join("\n");
 }
+export function shuffle(chat) {
+  const session = sessions.get(chat);
+  if (!session) return NOTHING_PLAYING;
+  if (!session.queue.length) {
+    return session.current
+      ? "Nothing queued to shuffle — only the current song is playing."
+      : NOTHING_PLAYING;
+  }
+  for (let i = session.queue.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [session.queue[i], session.queue[j]] = [session.queue[j], session.queue[i]];
+  }
+  return `Shuffled ${session.queue.length} songs in the queue.`;
+}
+
 export const shutdown = () =>
   Promise.all([...sessions.values()].map((session) => endSession(session)));

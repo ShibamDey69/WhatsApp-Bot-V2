@@ -20,6 +20,7 @@ const {
   AI_IMAGE_MODEL = "gpt-image-1",
   STICKER_PACK = "@ShibamDey69",
   STICKER_AUTHOR = "",
+  MAX_MONITORS = "200",
 } = process.env;
 
 const digitsOnly = (value) => value.replace(/\D/g, "");
@@ -56,4 +57,5 @@ export default Object.freeze({
   aiImageModel: AI_IMAGE_MODEL,
   stickerPack: STICKER_PACK,
   stickerAuthor: STICKER_AUTHOR,
+  maxMonitors: toNumber("MAX_MONITORS", MAX_MONITORS),
 });
