@@ -34,10 +34,10 @@ export function pack(files, level = 9) {
 
 export const zipFile = (name, buffer) => pack({ [name]: new Uint8Array(buffer) });
 
-export async function shrinkImage(name, data, step, output = name) {
-  const png = /\.png$/i.test(output);
+export async function shrinkImage(name, data, step) {
+  const png = /\.png$/i.test(name);
   return withDir(async (dir) => {
-    const input = join(dir, /\.png$/i.test(name) ? "in.png" : "in.jpg");
+    const input = join(dir, png ? "in.png" : "in.jpg");
     const output = join(dir, png ? "out.png" : "out.jpg");
     await fs.writeFile(input, data);
 

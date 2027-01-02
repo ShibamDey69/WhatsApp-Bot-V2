@@ -8,7 +8,6 @@ const exec = promisify(execFile);
 const available = new Map();
 
 export const FFMPEG = process.env.FFMPEG_PATH ?? "ffmpeg";
-export const FFPROBE = process.env.FFPROBE_PATH ?? "ffprobe";
 
 export const run = (file, args, timeout = 120_000) =>
   exec(file, args, { timeout, maxBuffer: 16 * 1024 * 1024 });

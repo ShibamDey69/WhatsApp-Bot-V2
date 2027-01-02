@@ -22,7 +22,6 @@
     "fuse.js": "^7.5.0",
     "jimp": "^1.7.0",
     "mongodb": "^8.0.0",
-    "mupdf": "^1.28.6",
     "node-datachannel": "^0.33.7",
     "pino": "10.4.0",
     "pino-pretty": "^13.2.0",

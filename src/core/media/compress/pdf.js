@@ -1,106 +1,71 @@
-import { pool, shrinkImage, STEPS } from "./archive.js";
-import { CommandError } from "../../utils/errors.js";
+import { join } from "node:path";
+import fs from "fs-extra";
+import { hasTool, run, withDir } from "./tools.js";
 
-const SAVE = "garbage=deduplicate,compress=yes,compress-fonts=yes,objstms=yes";
-const MIN_IMAGE_BYTES = 20 * 1024;
-const MIN_SIDE = 64;
+const DPI = [200, 150, 120, 96, 72, 50, 36];
 
-const jpegQuality = (q) => Math.max(30, Math.round(100 - q * 2.7));
-const even = (size, scale) => Math.max(2, Math.trunc((size * scale) / 2) * 2);
+const ghostscript = (input, output, extra) => [
+  "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER", "-sDEVICE=pdfwrite",
+  "-dCompatibilityLevel=1.6", "-dDetectDuplicateImages=true",
+  "-dCompressFonts=true", "-dSubsetFonts=true",
+  ...extra, `-sOutputFile=${output}`, input,
+];
 
-function open(mupdf, buffer) {
-  const doc = new mupdf.PDFDocument(buffer);
-  if (doc.needsPassword()) throw new CommandError("That PDF is password protected.");
-  return doc;
-}
+const downsample = (dpi) => [
+  "-dDownsampleColorImages=true", "-dColorImageDownsampleType=/Bicubic", `-dColorImageResolution=${dpi}`,
+  "-dDownsampleGrayImages=true", "-dGrayImageDownsampleType=/Bicubic", `-dGrayImageResolution=${dpi}`,
+  "-dDownsampleMonoImages=true", "-dMonoImageDownsampleType=/Subsample", `-dMonoImageResolution=${Math.min(dpi * 2, 600)}`,
+];
 
-function images(mupdf, doc) {
-  const found = [];
-  const masks = new Set();
+export const canReadPdf = async () => (await hasTool("qpdf")) || (await hasTool("gs"));
 
-  for (let num = 1; num < doc.countObjects(); num++) {
-    const object = doc.newIndirect(num);
-    const subtype = object.isStream() ? object.get("Subtype") : null;
-    if (!subtype?.isName() || subtype.asName() !== "Image") continue;
+export function compressPdf(buffer, best) {
+  return withDir(async (dir) => {
+    const input = join(dir, "input.pdf");
+    let count = 0;
+    await fs.writeFile(input, buffer);
 
-    const mask = object.get("SMask");
-    if (!mask.isNull()) masks.add(mask.asIndirect());
-    found.push({ num, object, keyed: !object.get("Mask").isNull() });
-  }
+    const produce = async (file, args, okCodes = [0]) => {
+      const output = join(dir, `out-${++count}.pdf`);
+      const finalArgs = args(output);
+      try {
+        await run(file, finalArgs);
+      } catch (error) {
+        if (!okCodes.includes(error.code) || !(await fs.pathExists(output))) throw error;
+      }
+      return fs.readFile(output);
+    };
 
-  return found.filter(
-    ({ num, object, keyed }) =>
-      !keyed &&
-      !masks.has(num) &&
-      !(object.get("ImageMask").isBoolean() && object.get("ImageMask").asBoolean()) &&
-      object.readRawStream().length >= MIN_IMAGE_BYTES,
-  );
-}
+    let lastError;
+    const attempt = async (file, args, note, okCodes) => {
+      try {
+        return best.offer(await produce(file, args, okCodes), { ext: "pdf", note });
+      } catch (error) {
+        lastError = error;
+        return false;
+      }
+    };
 
-async function encode(mupdf, image, step) {
-  const width = image.getWidth();
-  const height = image.getHeight();
-  if (image.getBitsPerComponent() === 1 || Math.min(width, height) < MIN_SIDE) return null;
+    if (await hasTool("qpdf")) {
+      const fits = await attempt(
+        "qpdf",
+        (out) => ["--object-streams=generate", "--recompress-flate", "--compression-level=9", input, out],
+        "Lossless PDF optimization",
+        [0, 3],
+      );
+      if (fits) return;
+    }
 
-  let pixmap = image.toPixmap();
-  const space = pixmap.getColorSpace();
-  const gray = space?.isGray();
-  if (pixmap.getAlpha() || (!gray && !space?.isRGB())) {
-    pixmap = pixmap.convertToColorSpace(gray ? mupdf.ColorSpace.DeviceGray : mupdf.ColorSpace.DeviceRGB, false);
-  }
+    if (await hasTool("gs")) {
+      const steps = [
+        [["-dPDFSETTINGS=/prepress"], "PDF re-optimized, images kept near full quality"],
+        ...DPI.map((dpi) => [downsample(dpi), `PDF images downsampled to ${dpi} dpi`]),
+      ];
+      for (const [extra, note] of steps) {
+        if (await attempt("gs", (out) => ghostscript(input, out, extra), note)) return;
+      }
+    }
 
-  const size = { width: even(width, step.scale), height: even(height, step.scale) };
-  if (step.scale === 1) {
-    size.width = width;
-    size.height = height;
-  }
-  const quality = jpegQuality(step.jpg);
-
-  if (!gray) {
-    try {
-      const data = await shrinkImage("image.png", pixmap.asPNG(), step, "image.jpg");
-      return { data, gray, ...size };
-    } catch {}
-  }
-
-  const scaled =
-    step.scale === 1
-      ? pixmap
-      : pixmap.warp([[0, 0], [width, 0], [width, height], [0, height]], size.width, size.height);
-  return { data: scaled.asJPEG(quality), gray, ...size };
-}
-
-async function render(mupdf, buffer, step) {
-  const doc = open(mupdf, buffer);
-  await pool(images(mupdf, doc), async ({ num, object }) => {
-    try {
-      const image = doc.loadImage(doc.newIndirect(num));
-      const result = await encode(mupdf, image, step);
-      if (!result || result.data.length >= object.readRawStream().length) return;
-
-      object.writeRawStream(result.data);
-      object.put("Filter", doc.newName("DCTDecode"));
-      object.put("ColorSpace", doc.newName(result.gray ? "DeviceGray" : "DeviceRGB"));
-      object.put("BitsPerComponent", 8);
-      object.put("Width", result.width);
-      object.put("Height", result.height);
-      object.delete("DecodeParms");
-      object.delete("Decode");
-    } catch {}
+    if (!best.fit && !best.smallest && lastError) throw lastError;
   });
-  return Buffer.from(doc.saveToBuffer(SAVE).asUint8Array());
-}
-
-export async function compressPdf(buffer, best) {
-  const mupdf = await import("mupdf");
-  const lossless = Buffer.from(open(mupdf, buffer).saveToBuffer(SAVE).asUint8Array());
-  if (best.offer(lossless, { ext: "pdf", note: "Lossless PDF optimization" })) return;
-
-  for (const step of STEPS) {
-    const note =
-      step.scale === 1
-        ? `PDF images re-encoded at high quality (q${step.jpg})`
-        : `PDF images re-encoded (q${step.jpg}) and resized to ${Math.round(step.scale * 100)}%`;
-    if (best.offer(await render(mupdf, buffer, step), { ext: "pdf", note })) return;
-  }
 }
