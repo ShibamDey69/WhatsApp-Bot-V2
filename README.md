@@ -118,11 +118,11 @@ It keeps quality as high as the target allows and only then lowers quality or re
 | --- | --- |
 | JPG, PNG, WebP, BMP, TIFF, HEIC, AVIF | lossless first, then the best JPEG or WebP quality that fits, then resizing (ffmpeg, jimp as backup) |
 | GIF, animated WebP | resize and lower the frame rate |
-| PDF | lossless optimization (`qpdf`), then Ghostscript image downsampling, then JPEG re-encoding of embedded images |
+| PDF | built-in rewriter first (cleans the file and re-encodes embedded JPEG photos, fast and needs nothing installed), then `qpdf` and Ghostscript for everything else |
 | DOCX, XLSX, PPTX, ODT, EPUB, ZIP | lossless repack, then embedded images re-encoded |
 | Anything else | lossless ZIP |
 
-Needs ffmpeg. `ghostscript` and `qpdf` are optional but recommended for PDFs (`pkg install ghostscript qpdf` on Termux, `apt install ghostscript qpdf` on Debian). Files up to 50 MB.
+Needs ffmpeg. `ghostscript` and `qpdf` are optional and only used when the built-in rewriter can't reach the target (PDFs whose images are not JPEG, encrypted PDFs) (`pkg install ghostscript qpdf` on Termux, `apt install ghostscript qpdf` on Debian). Files up to 50 MB.
 
 ## Music in calls
 

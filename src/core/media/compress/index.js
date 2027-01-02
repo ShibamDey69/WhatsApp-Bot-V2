@@ -3,7 +3,7 @@ import { CommandError } from "../../utils/errors.js";
 import { isZip, repackZip, zipFile } from "./archive.js";
 import { Best } from "./best.js";
 import { compressImage, compressImageWithJimp } from "./images.js";
-import { recompressPdfImages } from "./pdf-images.js";
+import { compressPdfJpegs } from "./pdf-jpeg.js";
 import { compressPdf } from "./pdf.js";
 import { FFMPEG, hasTool, oneAtATime } from "./tools.js";
 
@@ -55,8 +55,8 @@ async function compress(buffer, name, target) {
     const isPng = buffer.subarray(0, 4).toString("latin1") === "\x89PNG";
     stages.push(() => compressImageWithJimp(buffer, best, isPng));
   } else if (kind === "pdf") {
+    stages.push(() => compressPdfJpegs(buffer, best));
     stages.push(() => compressPdf(buffer, best));
-    stages.push(() => recompressPdfImages(buffer, best));
   } else if (kind === "zip") {
     stages.push(() => repackZip(buffer, best, ext));
   }
