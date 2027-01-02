@@ -8,10 +8,23 @@ const MIN_SIDE = 64;
 const jpegQuality = (q) => Math.max(30, Math.round(100 - q * 2.7));
 const even = (size, scale) => Math.max(2, Math.trunc((size * scale) / 2) * 2);
 
+const rawSize = (object) => {
+  const length = object.get("Length");
+  return length.isNumber() ? length.asNumber() : object.readRawStream().length;
+};
+
 function open(mupdf, buffer) {
   const doc = new mupdf.PDFDocument(buffer);
   if (doc.needsPassword()) throw new CommandError("That PDF is password protected.");
   return doc;
+}
+
+function save(doc) {
+  const saved = doc.saveToBuffer(SAVE);
+  const copy = Buffer.from(saved.asUint8Array());
+  saved.destroy();
+  doc.destroy();
+  return copy;
 }
 
 function images(mupdf, doc) {
@@ -33,7 +46,7 @@ function images(mupdf, doc) {
       !keyed &&
       !masks.has(num) &&
       !(object.get("ImageMask").isBoolean() && object.get("ImageMask").asBoolean()) &&
-      object.readRawStream().length >= MIN_IMAGE_BYTES,
+      rawSize(object) >= MIN_IMAGE_BYTES,
   );
 }
 
@@ -42,7 +55,8 @@ async function encode(mupdf, image, step) {
   const height = image.getHeight();
   if (image.getBitsPerComponent() === 1 || Math.min(width, height) < MIN_SIDE) return null;
 
-  let pixmap = image.toPixmap();
+  const source = image.toPixmap();
+  let pixmap = source;
   const space = pixmap.getColorSpace();
   const gray = space?.isGray();
   if (pixmap.getAlpha() || (!gray && !space?.isRGB())) {
@@ -56,18 +70,25 @@ async function encode(mupdf, image, step) {
   }
   const quality = jpegQuality(step.jpg);
 
-  if (!gray) {
-    try {
-      const data = await shrinkImage("image.png", pixmap.asPNG(), step, "image.jpg");
-      return { data, gray, ...size };
-    } catch {}
-  }
+  try {
+    if (!gray) {
+      try {
+        const data = await shrinkImage("image.png", pixmap.asPNG(), step, "image.jpg");
+        return { data, gray, ...size };
+      } catch {}
+    }
 
-  const scaled =
-    step.scale === 1
-      ? pixmap
-      : pixmap.warp([[0, 0], [width, 0], [width, height], [0, height]], size.width, size.height);
-  return { data: scaled.asJPEG(quality), gray, ...size };
+    const scaled =
+      step.scale === 1
+        ? pixmap
+        : pixmap.warp([[0, 0], [width, 0], [width, height], [0, height]], size.width, size.height);
+    const data = scaled.asJPEG(quality);
+    if (scaled !== pixmap) scaled.destroy();
+    return { data, gray, ...size };
+  } finally {
+    if (pixmap !== source) pixmap.destroy();
+    source.destroy();
+  }
 }
 
 async function render(mupdf, buffer, step) {
@@ -75,8 +96,8 @@ async function render(mupdf, buffer, step) {
   await pool(images(mupdf, doc), async ({ num, object }) => {
     try {
       const image = doc.loadImage(doc.newIndirect(num));
-      const result = await encode(mupdf, image, step);
-      if (!result || result.data.length >= object.readRawStream().length) return;
+      const result = await encode(mupdf, image, step).finally(() => image.destroy());
+      if (!result || result.data.length >= rawSize(object)) return;
 
       object.writeRawStream(result.data);
       object.put("Filter", doc.newName("DCTDecode"));
@@ -87,13 +108,13 @@ async function render(mupdf, buffer, step) {
       object.delete("DecodeParms");
       object.delete("Decode");
     } catch {}
-  });
-  return Buffer.from(doc.saveToBuffer(SAVE).asUint8Array());
+  }, 1);
+  return save(doc);
 }
 
 export async function compressPdf(buffer, best) {
   const mupdf = await import("mupdf");
-  const lossless = Buffer.from(open(mupdf, buffer).saveToBuffer(SAVE).asUint8Array());
+  const lossless = save(open(mupdf, buffer));
   if (best.offer(lossless, { ext: "pdf", note: "Lossless PDF optimization" })) return;
 
   for (const step of STEPS) {

@@ -4,7 +4,7 @@ import { isZip, repackZip, zipFile } from "./archive.js";
 import { Best } from "./best.js";
 import { compressImage, compressImageWithJimp } from "./images.js";
 import { compressPdf } from "./pdf.js";
-import { FFMPEG, hasTool, oneAtATime } from "./tools.js";
+import { FFMPEG, hasTool } from "./tools.js";
 
 const IMAGE_EXT = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif"]);
 const MIME = {
@@ -43,7 +43,7 @@ async function attempt(stage, causes) {
   }
 }
 
-async function compress(buffer, name, target) {
+export async function compress(buffer, name, target) {
   const kind = detect(buffer, name);
   if (kind === "animated-webp") {
     throw new CommandError("Animated WebP can't be compressed here. Send it as a GIF instead.");
@@ -93,6 +93,3 @@ async function compress(buffer, name, target) {
   }
   return { ...result, causes };
 }
-
-export const compressFile = (buffer, name, target) =>
-  oneAtATime(() => compress(buffer, name, target));

@@ -59,10 +59,10 @@ export async function shrinkImage(name, data, step, output = name) {
   });
 }
 
-export async function pool(items, task) {
+export async function pool(items, task, workers = WORKERS) {
   const queue = [...items];
   await Promise.all(
-    Array.from({ length: WORKERS }, async () => {
+    Array.from({ length: workers }, async () => {
       while (queue.length) await task(queue.shift());
     }),
   );
